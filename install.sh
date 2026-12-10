@@ -23,9 +23,8 @@ case "$OS" in
   Darwin)
     case "$ARCH" in
       arm64|aarch64) TARGET="aarch64-apple-darwin" ;;
-      x86_64)        TARGET="x86_64-apple-darwin" ;;
       *)
-        echo "Error: unsupported macOS architecture: $ARCH" >&2
+        echo "Error: prebuilt macOS binaries are only provided for Apple Silicon (arm64); got '$ARCH'. Build from source instead." >&2
         exit 1
         ;;
     esac

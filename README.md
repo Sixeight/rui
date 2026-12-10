@@ -48,6 +48,8 @@ Optional tools:
 
 ## Install
 
+Prebuilt binaries are provided for **macOS (Apple Silicon)** and **Linux (`x86_64` / `aarch64`)**.
+
 ### Homebrew (macOS & Linux)
 
 ```bash

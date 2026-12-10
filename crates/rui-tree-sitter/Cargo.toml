@@ -1,0 +1,29 @@
+[package]
+name = "rui-tree-sitter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rui-core = { path = "../rui-core" }
+tree-sitter.workspace = true
+tree-sitter-rust = { workspace = true, optional = true }
+tree-sitter-typescript = { workspace = true, optional = true }
+tree-sitter-javascript = { workspace = true, optional = true }
+tree-sitter-go = { workspace = true, optional = true }
+tree-sitter-python = { workspace = true, optional = true }
+
+[features]
+default = ["builtins"]
+builtins = ["rust", "typescript", "javascript", "go", "python"]
+rust = ["dep:tree-sitter-rust"]
+typescript = ["dep:tree-sitter-typescript"]
+javascript = ["dep:tree-sitter-javascript"]
+go = ["dep:tree-sitter-go"]
+python = ["dep:tree-sitter-python"]
+
+[dev-dependencies]
+tempfile.workspace = true

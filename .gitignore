@@ -1,0 +1,6 @@
+/target
+perf.log
+.fossil/
+plan.md
+.nvimlog
+notes/

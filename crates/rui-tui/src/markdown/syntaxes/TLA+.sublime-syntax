@@ -1,0 +1,113 @@
+%YAML 1.2
+---
+name: TLA+
+file_extensions: [tla, tlaplus]
+scope: source.tlaplus
+contexts:
+  main:
+    - match: '^\s*(-{4,})\s*(MODULE)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(-{4,})'
+      captures:
+        1: comment.line.separator.tlaplus
+        2: keyword.control.tlaplus
+        3: entity.name.class.tlaplus
+        4: comment.line.separator.tlaplus
+    - match: '^\s*(?:-{4,}|={4,})(?=\s|$)'
+      scope: comment.line.separator.tlaplus
+    - include: comments
+    - include: definitions
+    - include: expressions
+
+  comments:
+    - match: '\\\*.*$'
+      scope: comment.line.tlaplus
+    - match: '\(\*'
+      push: block_comment
+
+  block_comment:
+    - meta_scope: comment.block.tlaplus
+    - match: '(?=\s*--(?:fair\s+)?algorithm\b)'
+      set: pluscal
+    - match: '\(\*'
+      push: block_comment_nested
+    - match: '\*\)'
+      pop: true
+
+  block_comment_nested:
+    - match: '\(\*'
+      push: block_comment_nested
+    - match: '\*\)'
+      pop: true
+
+  plain_block_comment:
+    - meta_scope: comment.block.tlaplus
+    - match: '\(\*'
+      push: block_comment_nested
+    - match: '\*\)'
+      pop: true
+
+  pluscal:
+    - match: '\*\)'
+      scope: comment.block.tlaplus
+      pop: true
+    - match: '\\\*.*$'
+      scope: comment.line.tlaplus
+    - match: '\(\*'
+      push: plain_block_comment
+    - match: '(--(?:fair\s+)?algorithm)\b(?:\s+([A-Za-z_][A-Za-z0-9_]*))?'
+      captures:
+        1: keyword.control.pluscal.tlaplus
+        2: entity.name.class.tlaplus
+    - match: '\b(macro|procedure)\s+([A-Za-z_][A-Za-z0-9_]*)\b'
+      captures:
+        1: keyword.control.pluscal.tlaplus
+        2: entity.name.function.tlaplus
+    - match: '^\s*([A-Za-z_][A-Za-z0-9_]*)(?=:(?!=))'
+      captures:
+        1: entity.name.label.tlaplus
+    - match: '\b(algorithm|fair|variables?|define|macro|procedure|process|begin|end|if|then|elsif|else|while|do|either|or|with|await|when|skip|assert|print|call|return|goto|self)\b'
+      scope: keyword.control.pluscal.tlaplus
+    - include: definitions
+    - include: expressions
+
+  definitions:
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)\s*(==)\s*(INSTANCE)\b'
+      captures:
+        1: entity.name.class.tlaplus
+        2: keyword.operator.definition.tlaplus
+        3: storage.modifier.tlaplus
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*(?:\([^*\n)]*\)|\[[^\n\]]*\])?\s*==(?!=))'
+      scope: entity.name.function.tlaplus
+
+  expressions:
+    - match: '"'
+      push:
+        - meta_scope: string.quoted.double.tlaplus
+        - match: '\\.'
+          scope: constant.character.escape.tlaplus
+        - match: '"'
+          pop: true
+    - match: '\b(MODULE|EXTENDS|INSTANCE|WITH|LOCAL|VARIABLES?|CONSTANTS?|RECURSIVE|ASSUME|ASSUMPTION|AXIOM|THEOREM|LEMMA|COROLLARY|PROPOSITION)\b'
+      scope: storage.modifier.tlaplus
+    - match: '\b(IF|THEN|ELSE|CASE|OTHER|LET|IN|CHOOSE|LAMBDA|PROOF|BY|DEF|DEFS|DEFINE|HAVE|HIDE|NEW|OBVIOUS|OMITTED|ONLY|PICK|PROVE|QED|SUFFICES|TAKE|USE|WITNESS|ACTION|STATE|TEMPORAL)\b'
+      scope: keyword.control.tlaplus
+    - match: '\b(UNION|SUBSET|DOMAIN|EXCEPT|UNCHANGED|ENABLED)\b'
+      scope: keyword.operator.word.tlaplus
+    - match: '\b(WF|SF)_'
+      scope: keyword.operator.fairness.tlaplus
+    - match: '\b(BOOLEAN|STRING|Nat|Int|Real|Seq|Infinity)\b'
+      scope: support.type.tlaplus
+    - match: '\b(TRUE|FALSE)\b'
+      scope: constant.language.tlaplus
+    - match: '(?:\\[bB][01]+|\\[oO][0-7]+|\\[hH][0-9a-fA-F]+|\b\d+(?:\.\d+)?)\b'
+      scope: constant.numeric.tlaplus
+    - match: '\\[A-Za-z]+\b'
+      scope: keyword.operator.tlaplus
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)!(?=[A-Za-z_])'
+      captures:
+        1: entity.name.class.tlaplus
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\((?!\*))'
+      scope: entity.name.function.tlaplus
+    - match: '<<|>>'
+      scope: punctuation.section.sequence.tlaplus
+    - match: '==(?!=)|<=>|\|->|-->|<--|-\+->|==>|::=|:=|=>|->|<-|~>|<>|\[\]|/\\|\\/|/=|<=|>=|=<|@@|:>|\.\.|[=#~<>+\-*/%^''\\@|!]|[∀∃∈∉⊆⊂⊇⊃∪∩∧∨¬≡⇒⇔≤≥≠÷×∘⊕⊖⊗⊘⊙□◇↝↦→←]'
+      scope: keyword.operator.tlaplus

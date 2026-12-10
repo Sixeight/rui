@@ -41,8 +41,6 @@ jobs:
             os: ubuntu-24.04-arm
           - target: aarch64-apple-darwin
             os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -99,3 +97,84 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.tagpr.outputs.tag }}
+
+  update-homebrew:
+    needs: [tagpr, publish]
+    if: needs.tagpr.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Update Sixeight/homebrew-tap Formula/rui.rb
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.tagpr.outputs.tag }}
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN secret is not set; skipping Homebrew tap update."
+            exit 0
+          fi
+
+          VERSION="${TAG#v}"
+          SHA_DIR=$(mktemp -d)
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p '*.sha256' -D "$SHA_DIR"
+
+          sha_of() {
+            awk '{print $1}' "${SHA_DIR}/rui-${1}.sha256"
+          }
+
+          MAC_ARM=$(sha_of aarch64-apple-darwin)
+          LINUX_ARM=$(sha_of aarch64-unknown-linux-gnu)
+          LINUX_INTEL=$(sha_of x86_64-unknown-linux-gnu)
+
+          TAP_DIR=$(mktemp -d)
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/Sixeight/homebrew-tap.git" "$TAP_DIR"
+          mkdir -p "${TAP_DIR}/Formula"
+
+          cat <<FORMULA > "${TAP_DIR}/Formula/rui.rb"
+          class Rui < Formula
+            desc "Fast, keyboard-first Rust TUI for managing high-volume GitHub pull requests"
+            homepage "https://github.com/Sixeight/rui"
+            version "${VERSION}"
+            license "MIT"
+
+            on_macos do
+              on_arm do
+                url "https://github.com/Sixeight/rui/releases/download/${TAG}/rui-aarch64-apple-darwin.tar.gz"
+                sha256 "${MAC_ARM}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "https://github.com/Sixeight/rui/releases/download/${TAG}/rui-aarch64-unknown-linux-gnu.tar.gz"
+                sha256 "${LINUX_ARM}"
+              end
+
+              on_intel do
+                url "https://github.com/Sixeight/rui/releases/download/${TAG}/rui-x86_64-unknown-linux-gnu.tar.gz"
+                sha256 "${LINUX_INTEL}"
+              end
+            end
+
+            def install
+              bin.install "rui"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/rui --version")
+            end
+          end
+          FORMULA
+
+          sed -i 's/^          //' "${TAP_DIR}/Formula/rui.rb"
+
+          cd "$TAP_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/rui.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "Update rui to ${VERSION}"
+            git push origin HEAD:main
+          fi

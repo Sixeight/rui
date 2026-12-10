@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  ci:
+    name: Check & Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Configure Zig cache
+        run: |
+          mkdir -p "${{ runner.temp }}/zig-global-cache"
+          echo "ZIG_GLOBAL_CACHE_DIR=${{ runner.temp }}/zig-global-cache" >> "$GITHUB_ENV"
+
+      - name: Cache Zig packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}
+          key: zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/libghostty-rs/crates/libghostty-vt-sys/build.rs') }}
+          restore-keys: |
+            zig-cache-${{ runner.os }}-${{ runner.arch }}-
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --locked -p rui -p rui-core -p rui-tui -p rui-tree-sitter --all-targets --no-deps -- -D warnings
+
+      - name: Test workspace
+        run: cargo test --locked -p rui -p rui-core -p rui-tui -p rui-tree-sitter
+
+      - name: Test rui-core (telemetry)
+        run: cargo test --locked -p rui-core --features telemetry
+
+  msrv:
+    name: MSRV (1.90.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config
+
+      - uses: dtolnay/rust-toolchain@1.90.0
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Configure Zig cache
+        run: |
+          mkdir -p "${{ runner.temp }}/zig-global-cache"
+          echo "ZIG_GLOBAL_CACHE_DIR=${{ runner.temp }}/zig-global-cache" >> "$GITHUB_ENV"
+
+      - name: Cache Zig packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}
+          key: zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/libghostty-rs/crates/libghostty-vt-sys/build.rs') }}
+          restore-keys: |
+            zig-cache-${{ runner.os }}-${{ runner.arch }}-
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv-1.90.0
+
+      - name: Check workspace with MSRV
+        run: cargo check --locked --workspace

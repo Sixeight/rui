@@ -26,7 +26,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  upload-assets:
+  upload-assets-linux:
     needs: tagpr
     if: needs.tagpr.outputs.tag != ''
     permissions:
@@ -39,10 +39,6 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -50,7 +46,6 @@ jobs:
           ref: ${{ needs.tagpr.outputs.tag }}
 
       - name: Install Linux dependencies
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config
 
       - uses: dtolnay/rust-toolchain@stable
@@ -89,8 +84,66 @@ jobs:
           include: LICENSE,README.md,CHANGELOG.md
           ref: refs/tags/${{ needs.tagpr.outputs.tag }}
 
+  upload-assets-macos:
+    needs: tagpr
+    if: needs.tagpr.outputs.tag != ''
+    permissions:
+      contents: write
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.tagpr.outputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Configure Zig cache
+        run: |
+          mkdir -p "${{ runner.temp }}/zig-global-cache"
+          echo "ZIG_GLOBAL_CACHE_DIR=${{ runner.temp }}/zig-global-cache" >> "$GITHUB_ENV"
+
+      - name: Cache Zig packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}
+          key: zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/libghostty-rs/crates/libghostty-vt-sys/build.rs') }}
+          restore-keys: |
+            zig-cache-${{ runner.os }}-${{ runner.arch }}-
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos
+
+      - uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1.30.2
+        with:
+          bin: rui
+          target: aarch64-apple-darwin
+          tar: unix
+          checksum: sha256
+          locked: true
+          leading-dir: true
+          include: LICENSE,README.md,CHANGELOG.md
+          ref: refs/tags/${{ needs.tagpr.outputs.tag }}
+
+      - uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1.30.2
+        with:
+          bin: rui
+          target: x86_64-apple-darwin
+          tar: unix
+          checksum: sha256
+          locked: true
+          leading-dir: true
+          include: LICENSE,README.md,CHANGELOG.md
+          ref: refs/tags/${{ needs.tagpr.outputs.tag }}
+
   publish:
-    needs: [tagpr, upload-assets]
+    needs: [tagpr, upload-assets-linux, upload-assets-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -99,3 +152,98 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.tagpr.outputs.tag }}
+
+  update-homebrew:
+    needs: [tagpr, publish]
+    if: needs.tagpr.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Update Sixeight/homebrew-tap Formula/rui.rb
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.tagpr.outputs.tag }}
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN secret is not set; skipping Homebrew tap update."
+            exit 0
+          fi
+
+          VERSION="${TAG#v}"
+          SHA_DIR=$(mktemp -d)
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p '*.sha256' -D "$SHA_DIR"
+
+          sha_of() {
+            if [ -f "${SHA_DIR}/rui-${1}.sha256" ]; then
+              awk '{print $1}' "${SHA_DIR}/rui-${1}.sha256"
+            fi
+          }
+
+          MAC_ARM=$(sha_of aarch64-apple-darwin)
+          MAC_INTEL=$(sha_of x86_64-apple-darwin)
+          LINUX_ARM=$(sha_of aarch64-unknown-linux-gnu)
+          LINUX_INTEL=$(sha_of x86_64-unknown-linux-gnu)
+
+          TAP_DIR=$(mktemp -d)
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/Sixeight/homebrew-tap.git" "$TAP_DIR"
+          mkdir -p "${TAP_DIR}/Formula"
+
+          {
+            echo 'class Rui < Formula'
+            echo '  desc "Fast, keyboard-first Rust TUI for managing high-volume GitHub pull requests"'
+            echo '  homepage "https://github.com/Sixeight/rui"'
+            echo "  version \"${VERSION}\""
+            echo '  license "MIT"'
+            echo ''
+            echo '  on_macos do'
+            if [ -n "$MAC_ARM" ]; then
+              echo '    on_arm do'
+              echo "      url \"https://github.com/Sixeight/rui/releases/download/${TAG}/rui-aarch64-apple-darwin.tar.gz\""
+              echo "      sha256 \"${MAC_ARM}\""
+              echo '    end'
+            fi
+            if [ -n "$MAC_INTEL" ]; then
+              [ -n "$MAC_ARM" ] && echo ''
+              echo '    on_intel do'
+              echo "      url \"https://github.com/Sixeight/rui/releases/download/${TAG}/rui-x86_64-apple-darwin.tar.gz\""
+              echo "      sha256 \"${MAC_INTEL}\""
+              echo '    end'
+            fi
+            echo '  end'
+            echo ''
+            echo '  on_linux do'
+            if [ -n "$LINUX_ARM" ]; then
+              echo '    on_arm do'
+              echo "      url \"https://github.com/Sixeight/rui/releases/download/${TAG}/rui-aarch64-unknown-linux-gnu.tar.gz\""
+              echo "      sha256 \"${LINUX_ARM}\""
+              echo '    end'
+            fi
+            if [ -n "$LINUX_INTEL" ]; then
+              [ -n "$LINUX_ARM" ] && echo ''
+              echo '    on_intel do'
+              echo "      url \"https://github.com/Sixeight/rui/releases/download/${TAG}/rui-x86_64-unknown-linux-gnu.tar.gz\""
+              echo "      sha256 \"${LINUX_INTEL}\""
+              echo '    end'
+            fi
+            echo '  end'
+            echo ''
+            echo '  def install'
+            echo '    bin.install "rui"'
+            echo '  end'
+            echo ''
+            echo '  test do'
+            echo '    assert_match version.to_s, shell_output("#{bin}/rui --version")'
+            echo '  end'
+            echo 'end'
+          } > "${TAP_DIR}/Formula/rui.rb"
+
+          cd "$TAP_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/rui.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "Update rui to ${VERSION}"
+            git push origin HEAD:main
+          fi

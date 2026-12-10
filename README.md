@@ -32,10 +32,13 @@ When teammates and AI coding agents open dozens of pull requests a day, browser 
 
 `rui` runs on macOS and Linux.
 
-- Rust 1.90 or later
-- Zig 0.17.x on `PATH` (or via `ZIG`) to build the embedded `libghostty-vt` terminal engine (linked statically — neither Zig nor Ghostty is required at runtime)
+Runtime (for prebuilt binaries — neither Rust, Zig, nor Ghostty is required):
 - [GitHub CLI](https://cli.github.com/) (`gh`) authenticated for github.com (`gh auth login`) for GitHub mode (GitHub Enterprise Server is not supported)
 - A terminal with truecolor support recommended
+
+Building from source additionally requires:
+- Rust 1.90 or later
+- Zig 0.17.x on `PATH` (or via `ZIG`) to build the embedded `libghostty-vt` terminal engine (linked statically)
 
 Optional tools:
 - Browser / clipboard: `open` or `xdg-open`; `pbcopy`, `wl-copy`, `xclip`, or `xsel`
@@ -44,6 +47,28 @@ Optional tools:
 - Background Agents: `claude` (Claude Code)
 
 ## Install
+
+### Homebrew (macOS & Linux)
+
+```bash
+brew install Sixeight/tap/rui
+```
+
+### mise (macOS & Linux)
+
+```bash
+mise use -g github:Sixeight/rui
+```
+
+### Install script (macOS & Linux)
+
+Downloads the latest prebuilt binary from [GitHub Releases](https://github.com/Sixeight/rui/releases), verifies its SHA-256 checksum, and installs it to `~/.local/bin` (override with `RUI_INSTALL_DIR` or pin a version with `RUI_VERSION`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Sixeight/rui/main/install.sh | sh
+```
+
+### From source
 
 ```bash
 cargo install --locked --git https://github.com/Sixeight/rui
@@ -55,7 +80,7 @@ From a local checkout:
 cargo install --locked --path .
 ```
 
-The first build downloads the pinned Ghostty source and Zig package dependencies for `libghostty-vt`.
+The first source build downloads the pinned Ghostty source and Zig package dependencies for `libghostty-vt`.
 
 ## Quick Start
 

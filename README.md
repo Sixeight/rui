@@ -1,5 +1,8 @@
 # rui
 
+> [!WARNING]
+> `rui` is in early development (`0.0.x`). Keybindings, configuration, CLI flags, and behavior are still likely to change drastically without notice.
+
 A fast, keyboard-first Rust TUI for managing high-volume GitHub pull requests — triage, organize, monitor, review, and ship without leaving your terminal.
 
 ![PR list with custom sections, stacked PRs, CI status, and review readiness](docs/images/pr-list.png)

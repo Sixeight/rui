@@ -2867,7 +2867,7 @@ dependencies = [
 
 [[package]]
 name = "rui"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "rui-core",
@@ -2882,7 +2882,7 @@ dependencies = [
 
 [[package]]
 name = "rui-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2909,7 +2909,7 @@ dependencies = [
 
 [[package]]
 name = "rui-tree-sitter"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "rui-core",
  "tempfile",
@@ -2923,7 +2923,7 @@ dependencies = [
 
 [[package]]
 name = "rui-tui"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ansi-to-tui",
  "anyhow",

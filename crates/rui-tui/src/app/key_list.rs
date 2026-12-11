@@ -278,21 +278,7 @@ impl App {
                     self.open_draft_confirm_for_index(self.selected_index, false);
                 }
             }
-            KeyCode::Char('e') => {
-                let visible = self.visible_prs();
-                if let Some(pos) = visible.iter().position(|&i| i == self.selected_index) {
-                    let number = self.pull_requests[self.selected_index].number;
-                    self.set_muted(self.selected_index, !self.muted_prs.contains(&number));
-                    let visible = self.visible_prs();
-                    if !visible.contains(&self.selected_index) {
-                        self.selected_index = visible
-                            .get(pos)
-                            .or_else(|| visible.last())
-                            .copied()
-                            .unwrap_or(0);
-                    }
-                }
-            }
+            KeyCode::Char('e') => self.toggle_muted_prs(),
             KeyCode::Char('m') => self.toggle_section_of_selected_prs(),
             KeyCode::Char('z') => self.start_prefix(PendingPrefix::Fold),
             KeyCode::Char('x') => {
@@ -531,25 +517,85 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn set_muted(&mut self, index: usize, muted: bool) -> bool {
-        let pr = self.pull_requests[index].clone();
-        let changed = if muted {
-            self.muted_prs.insert(pr.number)
+    fn toggle_muted_prs(&mut self) {
+        let visible_before = self.visible_prs();
+        let pos = visible_before
+            .iter()
+            .position(|&i| i == self.selected_index);
+        let targets: Vec<usize> = if self.marked_prs.is_empty() {
+            if pos.is_none() {
+                return;
+            }
+            vec![self.selected_index]
         } else {
-            self.muted_prs.remove(&pr.number)
+            let mut targets: Vec<usize> = self
+                .marked_prs
+                .iter()
+                .copied()
+                .filter(|&index| index < self.pull_requests.len())
+                .collect();
+            targets.sort_unstable();
+            self.marked_prs.clear();
+            if targets.is_empty() {
+                return;
+            }
+            targets
         };
-        if !changed {
-            return false;
+        let muted = targets
+            .iter()
+            .any(|&index| !self.muted_prs.contains(&self.pull_requests[index].number));
+        self.set_muted_indices(&targets, muted);
+        let visible_after = self.visible_prs();
+        if !visible_after.contains(&self.selected_index) {
+            let next_visible = pos.and_then(|pos| {
+                visible_before[pos..]
+                    .iter()
+                    .copied()
+                    .find(|index| visible_after.contains(index))
+            });
+            self.selected_index = next_visible
+                .or_else(|| visible_after.last().copied())
+                .unwrap_or(0);
+            self.clamp_selection();
         }
-        let message = if muted { "Muted" } else { "Unmuted" };
-        self.set_flash_message(message.to_string());
+    }
+
+    pub(super) fn set_muted(&mut self, index: usize, muted: bool) -> bool {
+        self.set_muted_indices(&[index], muted) > 0
+    }
+
+    fn set_muted_indices(&mut self, indices: &[usize], muted: bool) -> usize {
+        let mut changed = 0;
+        for &index in indices {
+            let Some(pr) = self.pull_requests.get(index) else {
+                continue;
+            };
+            let updated = if muted {
+                self.muted_prs.insert(pr.number)
+            } else {
+                self.muted_prs.remove(&pr.number)
+            };
+            if updated {
+                changed += 1;
+            }
+        }
+        if changed == 0 {
+            return 0;
+        }
+        let message = match (muted, indices.len()) {
+            (true, 1) => "Muted".to_string(),
+            (false, 1) => "Unmuted".to_string(),
+            (true, count) => format!("Muted {count} PRs"),
+            (false, count) => format!("Unmuted {count} PRs"),
+        };
+        self.set_flash_message(message);
         github::client::save_muted_prs(
             &self.local_repo.owner,
             &self.local_repo.repo,
             &self.muted_prs,
         );
         self.pr_version += 1;
-        true
+        changed
     }
 }
 
@@ -1371,6 +1417,86 @@ mod tests {
 
         assert!(!app.muted_prs.contains(&2));
         assert_eq!(app.flash_message.as_ref().unwrap().0, "Unmuted");
+    }
+
+    #[test]
+    fn e_mutes_marked_prs_clears_marks_and_advances_cursor_past_hidden_rows() {
+        let mut app = list_test_app();
+        for number in [2, 3, 4] {
+            app.pull_requests.push(PullRequest {
+                number,
+                ..make_pr()
+            });
+        }
+        app.sort_dir = SortDir::Asc;
+        app.hide_muted = true;
+        app.marked_prs = [0, 1].into_iter().collect();
+        app.selected_index = 1;
+        let version = app.pr_version;
+
+        app.handle_key_list(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+
+        assert!(app.muted_prs.contains(&1));
+        assert!(app.muted_prs.contains(&2));
+        assert!(!app.muted_prs.contains(&3));
+        assert!(!app.muted_prs.contains(&4));
+        assert!(app.marked_prs.is_empty());
+        assert_eq!(app.flash_message.as_ref().unwrap().0, "Muted 2 PRs");
+        assert_ne!(app.pr_version, version);
+        assert_eq!(app.selected_index, 2);
+    }
+
+    #[test]
+    fn e_with_mixed_marked_prs_mutes_all_and_unmutes_when_all_marked_are_muted() {
+        let mut app = list_test_app();
+        for number in [2, 3] {
+            app.pull_requests.push(PullRequest {
+                number,
+                ..make_pr()
+            });
+        }
+        app.hide_muted = false;
+        app.muted_prs.insert(1);
+        app.marked_prs = [0, 1].into_iter().collect();
+
+        app.handle_key_list(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+
+        assert!(app.muted_prs.contains(&1));
+        assert!(app.muted_prs.contains(&2));
+        assert!(!app.muted_prs.contains(&3));
+        assert!(app.marked_prs.is_empty());
+        assert_eq!(app.flash_message.as_ref().unwrap().0, "Muted 2 PRs");
+
+        app.marked_prs = [0, 1].into_iter().collect();
+        app.handle_key_list(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+
+        assert!(!app.muted_prs.contains(&1));
+        assert!(!app.muted_prs.contains(&2));
+        assert!(app.marked_prs.is_empty());
+        assert_eq!(app.flash_message.as_ref().unwrap().0, "Unmuted 2 PRs");
+    }
+
+    #[test]
+    fn e_with_single_marked_pr_mutes_marked_target_and_clears_mark() {
+        let mut app = list_test_app();
+        for number in [2, 3] {
+            app.pull_requests.push(PullRequest {
+                number,
+                ..make_pr()
+            });
+        }
+        app.sort_dir = SortDir::Asc;
+        app.hide_muted = true;
+        app.marked_prs = [0].into_iter().collect();
+        app.selected_index = 1;
+
+        app.handle_key_list(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+
+        assert!(app.muted_prs.contains(&1));
+        assert!(!app.muted_prs.contains(&2));
+        assert!(app.marked_prs.is_empty());
+        assert_eq!(app.flash_message.as_ref().unwrap().0, "Muted");
+        assert_eq!(app.selected_index, 1);
     }
 
     #[test]

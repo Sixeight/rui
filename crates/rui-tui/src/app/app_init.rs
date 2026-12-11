@@ -695,6 +695,7 @@ impl App {
         app.inbox_store = crate::inbox::InboxStore::default();
         app.session_store = crate::session::SessionStore::default();
         app.repo_status = None;
+        app.muted_prs = HashSet::new();
         app.pr_groups = crate::types::PrGroups::default();
         app
     }

@@ -674,7 +674,7 @@ const HELP_LIST: &[HelpEntry] = &[
     entry(
         HelpCategory::PrsAndSections,
         "e",
-        "Mute / unmute PR",
+        "Mute / unmute PR (or marked PRs)",
         "hide ignore silence",
     )
     .with_command(&[pk('e')]),

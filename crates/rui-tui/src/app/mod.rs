@@ -163,6 +163,7 @@ mod pr_mutation_tick_tests;
 mod pr_mutations;
 pub(crate) mod pr_sections;
 mod remote_control;
+pub(crate) mod requests;
 pub(crate) mod section_popup;
 mod state;
 
@@ -1194,6 +1195,7 @@ pub struct App {
     raw_diff_loading: bool,
     muted_prs: HashSet<u64>,
     pr_groups: crate::types::PrGroups,
+    requests_state: requests::RequestsState,
     cached_review_file_categories: RefCell<Option<(usize, Rc<Vec<ReviewFileCategory>>)>>,
     hide_muted: bool,
     local_repo: LocalRepo,

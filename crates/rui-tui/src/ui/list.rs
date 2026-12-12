@@ -1290,16 +1290,23 @@ pub fn draw(frame: &mut Frame, app: &App) {
             let selected_detail_pr = (items_area.height >= 12 && app.focused_pr_group().is_none())
                 .then(|| app.pull_requests().get(app.selected_index()))
                 .flatten();
-            let (items_area, detail_area) = if selected_detail_pr.is_some() {
+            let selected_request = selected_detail_pr.and_then(|pr| app.pr_request(pr));
+            let (items_area, detail_area, request_area) = if selected_detail_pr.is_some() {
+                let request_height = u16::from(selected_request.is_some()) * 2;
                 let split = Layout::vertical([
                     Constraint::Min(0),
                     Constraint::Length(1),
                     Constraint::Length(1),
+                    Constraint::Length(request_height),
                 ])
                 .split(items_area);
-                (split[0], Some((split[1], split[2])))
+                (
+                    split[0],
+                    Some((split[1], split[2])),
+                    selected_request.map(|request| (request, split[3])),
+                )
             } else {
-                (items_area, None)
+                (items_area, None, None)
             };
             let show_agents = visible
                 .iter()
@@ -1472,6 +1479,16 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 frame.render_widget(
                     Paragraph::new(pr_detail_footer_line(pr, info_area.width as usize)),
                     info_area,
+                );
+            }
+            if let Some((request, area)) = request_area {
+                frame.render_widget(
+                    Paragraph::new(request_detail_lines(
+                        request,
+                        area.width as usize,
+                        time::OffsetDateTime::now_utc(),
+                    )),
+                    area,
                 );
             }
             let total_visual_rows: usize = list_rows
@@ -2008,6 +2025,57 @@ fn pr_detail_status_label(pr: &PullRequest) -> Option<(String, Color)> {
         return Some((item.label.clone(), super::theme::yellow()));
     }
     None
+}
+
+/// Who asked for what on the selected requested PR, then the note, in two lines.
+fn request_detail_lines(
+    request: &rui_core::requests::PrRequest,
+    max_width: usize,
+    now: time::OffsetDateTime,
+) -> Vec<Line<'static>> {
+    let (age, _) = creation_age_label_and_color(&request.requested_at, now);
+    let mut head = vec![
+        Span::raw(" "),
+        Span::styled(
+            format!("{} requested", request.kind),
+            Style::default()
+                .fg(super::theme::magenta())
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if !request.from.is_empty() {
+        head.push(Span::raw(" by "));
+        head.push(Span::styled(
+            request.from.clone(),
+            Style::default().fg(super::theme::cyan()),
+        ));
+    }
+    head.push(Span::styled(
+        format!("  {age}"),
+        Style::default().fg(super::theme::dark_gray()),
+    ));
+    let note = request
+        .note
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let used = spans_width(&head);
+    let mut first = head;
+    let rest = if note.is_empty() {
+        String::new()
+    } else if used + 2 + note.width() <= max_width {
+        first.push(Span::raw(format!("  {note}")));
+        String::new()
+    } else {
+        note
+    };
+    let second = Line::from(Span::raw(format!(
+        " {}",
+        truncate_to_width(&rest, max_width.saturating_sub(1))
+    )));
+    vec![Line::from(first), second]
 }
 
 /// branch directions, and human reviewers remain readable even when wide table
@@ -3987,6 +4055,31 @@ mod tests {
         assert!(columns.review > 0);
         assert!(columns.additions > 0);
         assert!(columns.deletions > 0);
+    }
+
+    #[test]
+    fn request_detail_lines_show_kind_requester_age_and_note() {
+        let request = rui_core::requests::PrRequest {
+            owner: "acme".into(),
+            repo: "api".into(),
+            number: 7,
+            kind: "merge".into(),
+            from: "commander".into(),
+            note: "Apply to staging first\nthen merge".into(),
+            requested_at: "2026-12-13T00:00:00Z".into(),
+        };
+        let now = time::OffsetDateTime::parse(
+            "2026-12-13T02:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        let wide = request_detail_lines(&request, 200, now);
+        let first = flatten_line(&wide[0]);
+        assert!(first.contains("merge requested by commander  2h ago"));
+        assert!(first.contains("Apply to staging first / then merge"));
+        let narrow = request_detail_lines(&request, 50, now);
+        assert!(!flatten_line(&narrow[0]).contains("Apply"));
+        assert!(flatten_line(&narrow[1]).contains("Apply to staging first"));
     }
 
     #[test]

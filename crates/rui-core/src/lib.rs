@@ -14,6 +14,7 @@ pub mod pipeline;
 pub mod related;
 pub mod remote_control;
 pub mod repo_status;
+pub mod requests;
 pub mod review;
 pub mod review_overview;
 pub mod rex_agent;

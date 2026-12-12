@@ -107,6 +107,17 @@ rui https://github.com/owner/repo/pull/123
 rui --org acme
 ```
 
+### Requests from agents
+
+Agents can hand a PR to you instead of saying so in chat. Each request lands in the **Requests** section at the top of every running rui, with who asked and why under the selected PR. It disappears when the PR is merged or closed, or when you pick **Clear request** from `a`.
+
+```bash
+rui request add https://github.com/acme/api/pull/7 --kind merge --from commander \
+  --note "Staging is applied; merge, then the deploy runs"
+rui request list            # or --json
+rui request done acme/api#7
+```
+
 With `--org`, the list, filters, mutes, sections, and the MCP server (`rui mcp --repo acme/@org`) cover every repository of the owner. Local checkouts and PR Agents still need `rui` started inside that PR's repository.
 
 ### 30-second cheat sheet

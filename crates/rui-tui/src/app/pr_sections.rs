@@ -33,15 +33,14 @@ impl App {
             let Some(&index) = visible.get(position) else {
                 break;
             };
-            let group = self.pr_group_of(self.pr_store_key(&self.pull_requests[index]));
+            let group = self.display_group_of(&self.pull_requests[index]);
             if group != previous
                 && let Some(name) = group
             {
                 let count = visible[position..]
                     .iter()
                     .take_while(|&&index| {
-                        self.pr_group_of(self.pr_store_key(&self.pull_requests[index]))
-                            == Some(name)
+                        self.display_group_of(&self.pull_requests[index]) == Some(name)
                     })
                     .count();
                 rows.push(PrListRow::Group {
@@ -145,7 +144,7 @@ impl App {
         }
         let section = self.focused_pr_group.clone().or_else(|| {
             let pr = self.pull_requests.get(self.selected_index)?;
-            self.pr_group_of(self.pr_store_key(pr)).map(str::to_string)
+            self.display_group_of(pr).map(str::to_string)
         });
         let Some(name) = section else {
             let names = self.pr_groups.names().to_vec();
@@ -189,7 +188,7 @@ impl App {
         if collapse {
             let current_section = self.focused_pr_group.clone().or_else(|| {
                 let pr = self.pull_requests.get(self.selected_index)?;
-                self.pr_group_of(self.pr_store_key(pr)).map(str::to_string)
+                self.display_group_of(pr).map(str::to_string)
             });
             if let Some(name) = current_section {
                 self.focused_pr_group = Some(name);
@@ -349,6 +348,11 @@ impl App {
                     self.pr_groups.toggle_collapsed(&name);
                     self.save_sections();
                 }
+            }
+            KeyCode::Char('J' | 'K' | 'a') if name == super::requests::REQUESTS_GROUP => {
+                self.set_flash_message(
+                    "Requests come from agents; open a PR and press a to clear one".into(),
+                );
             }
             KeyCode::Char('J') => self.move_section_past_neighbor(&name, true),
             KeyCode::Char('K') => self.move_section_past_neighbor(&name, false),

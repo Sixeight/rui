@@ -614,6 +614,7 @@ impl App {
         }
 
         if complete {
+            self.prune_finished_requests();
             self.refresh_local_worktrees();
         }
         self.clamp_selection();

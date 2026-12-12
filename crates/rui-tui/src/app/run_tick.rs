@@ -349,6 +349,10 @@ impl App {
         if self.poll_description_summary(bg_tasks).await {
             tick_redraw = true;
         }
+        if self.reload_requests_if_changed() {
+            self.clamp_selection();
+            tick_redraw = true;
+        }
 
         if self.poll_background_agent(bg_tasks).await {
             tick_redraw = true;

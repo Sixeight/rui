@@ -575,6 +575,11 @@ impl App {
             raw_diff_loading: false,
             muted_prs: github::client::load_muted_prs(&local_repo.owner, &local_repo.repo),
             pr_groups: github::client::load_pr_groups(&local_repo.owner, &local_repo.repo),
+            requests_state: if cfg!(test) {
+                super::requests::RequestsState::default()
+            } else {
+                super::requests::RequestsState::load()
+            },
             cached_review_file_categories: RefCell::new(None),
             hide_muted,
             local_worktrees,

@@ -3,6 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListAction {
+    ClearRequest,
     Approve,
     EditLabels,
     MoveToSection,
@@ -24,6 +25,7 @@ impl ListAction {
         matches!(
             self,
             Self::MoveToSection
+                | Self::ClearRequest
                 | Self::RerunFailedCi
                 | Self::RerequestReviewers
                 | Self::UpdateBranch
@@ -36,6 +38,7 @@ impl ListAction {
 
     fn label(self, pr: &PullRequest) -> &'static str {
         match self {
+            Self::ClearRequest => "Clear request",
             Self::Approve => "Approve PR",
             Self::EditLabels => "Edit labels",
             Self::MoveToSection => "Move to section",
@@ -71,6 +74,9 @@ impl App {
     fn list_actions_for(&self, pr: &PullRequest) -> Vec<ListAction> {
         let in_review = matches!(self.screen, Screen::Review(_));
         let mut actions = Vec::new();
+        if self.pr_request(pr).is_some() {
+            actions.push(ListAction::ClearRequest);
+        }
         if in_review && !pr.is_author && pr.state == crate::types::PrState::Open {
             actions.push(ListAction::Approve);
         }
@@ -327,6 +333,14 @@ impl App {
             self.open_approve_popup();
             return;
         }
+        if action == ListAction::ClearRequest {
+            self.clear_requests_for(&targets);
+            if batch_marked {
+                self.marked_prs.clear();
+            }
+            self.clamp_selection();
+            return;
+        }
         if action == ListAction::EditLabels {
             self.open_label_editor_for_current_pr();
             return;
@@ -391,7 +405,8 @@ impl App {
 
     fn run_list_action_for(&mut self, action: ListAction, pr: PullRequest) {
         match action {
-            ListAction::Approve
+            ListAction::ClearRequest
+            | ListAction::Approve
             | ListAction::EditLabels
             | ListAction::MoveToSection
             | ListAction::MarkReady

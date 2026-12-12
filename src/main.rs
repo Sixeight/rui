@@ -1,5 +1,6 @@
 mod events;
 mod mcp;
+mod request;
 mod setup;
 
 use anyhow::Result;
@@ -21,6 +22,7 @@ TUI client for reviewing GitHub pull requests
 Usage: rui [OPTIONS] [PR]
        rui doctor
        rui config init [--force]
+       rui request add|done|list ...
 
 Arguments:
   [PR]  Pull request URL or number to open
@@ -35,6 +37,7 @@ Options:
 Commands:
   doctor       Check git remote, GitHub CLI auth, config, and optional tools
   config init  Write a commented starter config.toml (--force to overwrite)
+  request      Queue a PR for the user to merge, approve, or review (rui request for usage)
 
 Integrations (used by background Agents and multiplexers):
   rui mcp --repo OWNER/REPO     Serve MCP tools over stdio for the running rui
@@ -316,6 +319,14 @@ fn main() {
             RepoCommand::Events => events::watch(&owner, &repo),
         });
         if let Err(error) = result {
+            eprintln!("Error: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if let Some(command) = request::request_command(std::env::args()) {
+        if let Err(error) = command.and_then(request::run) {
             eprintln!("Error: {error:#}");
             std::process::exit(1);
         }

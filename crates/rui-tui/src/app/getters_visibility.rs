@@ -231,7 +231,7 @@ impl App {
         }
         let mut sections: Vec<Vec<usize>> = Vec::new();
         for index in indices {
-            let rank = self.pr_groups.section_rank(self.pr_store_key(&prs[index]));
+            let rank = self.display_section_rank(&prs[index]);
             if sections.len() <= rank {
                 sections.resize_with(rank + 1, Vec::new);
             }
@@ -242,7 +242,7 @@ impl App {
         for section in sections {
             let group = section
                 .first()
-                .and_then(|&index| self.pr_groups.group_of(self.pr_store_key(&prs[index])));
+                .and_then(|&index| self.display_group_of(&prs[index]));
             match group {
                 Some(name)
                     if self.pr_groups.is_collapsed(name) && self.search.query().is_empty() =>

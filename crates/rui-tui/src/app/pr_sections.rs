@@ -33,14 +33,15 @@ impl App {
             let Some(&index) = visible.get(position) else {
                 break;
             };
-            let group = self.pr_group_of(self.pull_requests[index].number);
+            let group = self.pr_group_of(self.pr_store_key(&self.pull_requests[index]));
             if group != previous
                 && let Some(name) = group
             {
                 let count = visible[position..]
                     .iter()
                     .take_while(|&&index| {
-                        self.pr_group_of(self.pull_requests[index].number) == Some(name)
+                        self.pr_group_of(self.pr_store_key(&self.pull_requests[index]))
+                            == Some(name)
                     })
                     .count();
                 rows.push(PrListRow::Group {
@@ -103,9 +104,8 @@ impl App {
             .assigned_numbers()
             .filter(|&number| {
                 !self.pull_requests.iter().any(|pr| {
-                    pr.number == number
-                        && pr.owner == self.local_repo.owner
-                        && pr.repo == self.local_repo.repo
+                    self.pr_store_key(pr) == number
+                        && self.repo_in_scope(&pr.owner, &pr.repo)
                         && pr.state == crate::types::PrState::Open
                 })
             })
@@ -113,7 +113,7 @@ impl App {
     }
 
     pub(super) fn start_closed_section_pr_lookup(&self, bg_tasks: &mut BgTasks) {
-        if self.local_mode || bg_tasks.closed_section_prs.is_some() {
+        if self.local_mode || self.org_wide() || bg_tasks.closed_section_prs.is_some() {
             return;
         }
         let numbers = self.sectioned_prs_not_open();
@@ -145,7 +145,7 @@ impl App {
         }
         let section = self.focused_pr_group.clone().or_else(|| {
             let pr = self.pull_requests.get(self.selected_index)?;
-            self.pr_group_of(pr.number).map(str::to_string)
+            self.pr_group_of(self.pr_store_key(pr)).map(str::to_string)
         });
         let Some(name) = section else {
             let names = self.pr_groups.names().to_vec();
@@ -189,7 +189,7 @@ impl App {
         if collapse {
             let current_section = self.focused_pr_group.clone().or_else(|| {
                 let pr = self.pull_requests.get(self.selected_index)?;
-                self.pr_group_of(pr.number).map(str::to_string)
+                self.pr_group_of(self.pr_store_key(pr)).map(str::to_string)
             });
             if let Some(name) = current_section {
                 self.focused_pr_group = Some(name);
@@ -221,11 +221,11 @@ impl App {
             return;
         };
         let numbers: Vec<u64> = if self.marked_prs.is_empty() {
-            vec![self.pull_requests[self.selected_index].number]
+            vec![self.pr_store_key(&self.pull_requests[self.selected_index])]
         } else {
             self.marked_prs
                 .iter()
-                .map(|&i| self.pull_requests[i].number)
+                .map(|&i| self.pr_store_key(&self.pull_requests[i]))
                 .collect()
         };
         let in_section = numbers

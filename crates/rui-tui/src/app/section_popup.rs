@@ -186,9 +186,8 @@ impl App {
     ) -> Result<()> {
         for &number in targets {
             if self.pull_requests.iter().any(|pr| {
-                pr.number == number
-                    && pr.owner == self.local_repo.owner
-                    && pr.repo == self.local_repo.repo
+                self.pr_store_key(pr) == number
+                    && self.repo_in_scope(&pr.owner, &pr.repo)
                     && pr.state == crate::types::PrState::Open
             }) {
                 self.pr_groups.assign(number, name)?;

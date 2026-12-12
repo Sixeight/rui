@@ -126,7 +126,7 @@ impl App {
         let marked_numbers: HashSet<u64> = self
             .marked_prs
             .iter()
-            .filter_map(|&i| self.pull_requests.get(i).map(|p| p.number))
+            .filter_map(|&i| self.pull_requests.get(i).map(|p| self.pr_store_key(p)))
             .collect();
         let removed = self.pull_requests.remove(index);
         let removed_key = (removed.owner, removed.repo, removed.number);
@@ -152,7 +152,7 @@ impl App {
             .pull_requests
             .iter()
             .enumerate()
-            .filter(|(_, p)| marked_numbers.contains(&p.number))
+            .filter(|(_, p)| marked_numbers.contains(&self.pr_store_key(p)))
             .map(|(i, _)| i)
             .collect();
         match self.screen {
@@ -504,7 +504,7 @@ impl App {
             Screen::List => self
                 .pull_requests
                 .get(self.selected_index)
-                .map(|pr| pr.number),
+                .map(|pr| self.pr_store_key(pr)),
             // The review screen has its own restore, which owns the cursor
             // while it is up.
             Screen::Review(_) => None,
@@ -532,7 +532,7 @@ impl App {
         let marked_numbers: HashSet<u64> = self
             .marked_prs
             .iter()
-            .filter_map(|&i| self.pull_requests.get(i).map(|p| p.number))
+            .filter_map(|&i| self.pull_requests.get(i).map(|p| self.pr_store_key(p)))
             .collect();
         self.pull_requests = prs;
         if let Some((kind, key)) = pending_diff_target {
@@ -559,7 +559,10 @@ impl App {
             }
         }
         if let Some(number) = list_cursor_number
-            && let Some(index) = self.pull_requests.iter().position(|pr| pr.number == number)
+            && let Some(index) = self
+                .pull_requests
+                .iter()
+                .position(|pr| self.pr_store_key(pr) == number)
         {
             self.selected_index = index;
         }
@@ -572,11 +575,15 @@ impl App {
             .pull_requests
             .iter()
             .enumerate()
-            .filter(|(_, p)| marked_numbers.contains(&p.number))
+            .filter(|(_, p)| marked_numbers.contains(&self.pr_store_key(p)))
             .map(|(i, _)| i)
             .collect();
 
-        let active_numbers: HashSet<u64> = self.pull_requests.iter().map(|p| p.number).collect();
+        let active_numbers: HashSet<u64> = self
+            .pull_requests
+            .iter()
+            .map(|p| self.pr_store_key(p))
+            .collect();
         if self.pr_list_scope != crate::types::PrListScope::Mine {
             inbox_changed |= self.inbox_store.retain_repo(
                 &self.local_repo.owner,

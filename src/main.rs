@@ -12,6 +12,7 @@ struct StartupArgs {
     local_mode: bool,
     logo_mode: bool,
     pr_target: Option<String>,
+    org: Option<String>,
 }
 
 const HELP: &str = "\
@@ -25,10 +26,11 @@ Arguments:
   [PR]  Pull request URL or number to open
 
 Options:
-      --local    Review the current repository's local changes without GitHub
-      --logo     Preview the startup splash logo animation
-  -h, --help     Print help
-  -V, --version  Print version
+      --local      Review the current repository's local changes without GitHub
+      --org OWNER  List pull requests across every repository of OWNER
+      --logo       Preview the startup splash logo animation
+  -h, --help       Print help
+  -V, --version    Print version
 
 Commands:
   doctor       Check git remote, GitHub CLI auth, config, and optional tools
@@ -69,8 +71,23 @@ where
     let mut local_mode = false;
     let mut logo_mode = false;
     let mut pr_target = None;
+    let mut org = None;
 
-    for arg in args.into_iter().skip(1).map(Into::into) {
+    let mut args = args.into_iter().skip(1).map(Into::into);
+    while let Some(arg) = args.next() {
+        if arg == "--org" {
+            let owner = args
+                .next()
+                .filter(|owner| !owner.is_empty() && !owner.starts_with('-'))
+                .ok_or_else(|| anyhow::anyhow!("--org expects an owner, e.g. --org acme"))?;
+            org = Some(owner);
+            continue;
+        }
+        if let Some(owner) = arg.strip_prefix("--org=") {
+            anyhow::ensure!(!owner.is_empty(), "--org expects an owner, e.g. --org acme");
+            org = Some(owner.to_string());
+            continue;
+        }
         if arg == "--local" {
             local_mode = true;
             continue;
@@ -98,10 +115,15 @@ where
         anyhow::bail!("--local cannot be combined with a PR URL or number");
     }
 
+    if org.is_some() && (local_mode || logo_mode) {
+        anyhow::bail!("--org cannot be combined with --local or --logo");
+    }
+
     Ok(StartupArgs {
         local_mode,
         logo_mode,
         pr_target,
+        org,
     })
 }
 
@@ -376,6 +398,12 @@ async fn run_application() -> Result<()> {
             let analyzer = std::sync::Arc::new(rui_tree_sitter::LanguageRegistry::with_builtins());
             let app = if startup_args.local_mode {
                 App::new_local_with_source_analyzer(analyzer)?
+            } else if let Some(org) = startup_args.org.as_deref() {
+                App::new_for_org_with_source_analyzer(
+                    org,
+                    startup_args.pr_target.as_deref(),
+                    analyzer,
+                )?
             } else {
                 App::new_for_pr_target_with_source_analyzer(
                     startup_args.pr_target.as_deref(),
@@ -429,6 +457,7 @@ mod tests {
                 local_mode: false,
                 logo_mode: false,
                 pr_target: Some("https://github.com/Sixeight/rui/pull/123".to_string()),
+                org: None,
             }
         );
     }
@@ -443,6 +472,7 @@ mod tests {
                 local_mode: true,
                 logo_mode: false,
                 pr_target: None,
+                org: None,
             }
         );
     }
@@ -457,8 +487,31 @@ mod tests {
                 local_mode: false,
                 logo_mode: true,
                 pr_target: None,
+                org: None,
             }
         );
+    }
+
+    #[test]
+    fn parse_startup_args_reads_org() {
+        for argv in [
+            ["rui", "--org", "acme"].as_slice(),
+            ["rui", "--org=acme"].as_slice(),
+        ] {
+            let args = parse_startup_args(argv.iter().copied()).unwrap();
+            assert_eq!(args.org.as_deref(), Some("acme"));
+            assert_eq!(args.pr_target, None);
+        }
+        let args = parse_startup_args(["rui", "--org", "acme", "api#12"]).unwrap();
+        assert_eq!(args.org.as_deref(), Some("acme"));
+        assert_eq!(args.pr_target.as_deref(), Some("api#12"));
+    }
+
+    #[test]
+    fn parse_startup_args_rejects_org_without_owner_or_with_local() {
+        assert!(parse_startup_args(["rui", "--org"]).is_err());
+        assert!(parse_startup_args(["rui", "--org", "--local"]).is_err());
+        assert!(parse_startup_args(["rui", "--org=acme", "--local"]).is_err());
     }
 
     #[test]

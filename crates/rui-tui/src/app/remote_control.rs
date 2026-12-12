@@ -280,12 +280,18 @@ impl App {
         let index = self
             .pull_requests
             .iter()
-            .position(|pr| {
-                pr.number == number
-                    && pr.owner == self.local_repo.owner
-                    && pr.repo == self.local_repo.repo
-            })
+            .position(|pr| pr.number == number && self.repo_in_scope(&pr.owner, &pr.repo))
             .ok_or_else(|| format!("#{number} is not in rui's PR list"))?;
+        if self.org_wide()
+            && self
+                .pull_requests
+                .iter()
+                .filter(|pr| pr.number == number && self.repo_in_scope(&pr.owner, &pr.repo))
+                .count()
+                > 1
+        {
+            return Err(format!("#{number} exists in more than one repository"));
+        }
         if self.pull_requests[index].state != crate::types::PrState::Open {
             return Err(format!("#{number} is not open"));
         }

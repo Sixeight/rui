@@ -209,16 +209,31 @@ impl InboxStore {
             .unwrap_or_default()
     }
 
+    /// Drop snapshots of `owner/repo` PRs missing from `active`, whose entries are
+    /// `crate::types::pr_store_key` values for that scope (plain numbers for one repo).
     pub fn retain_repo(&mut self, owner: &str, repo: &str, active: &HashSet<u64>) -> bool {
-        let prefix = format!("{owner}/{repo}#");
+        let org_wide = crate::types::is_org_wide(repo);
+        let prefix = if org_wide {
+            format!("{owner}/")
+        } else {
+            format!("{owner}/{repo}#")
+        };
         let dropped: Vec<String> = self
             .snapshots
             .keys()
             .filter(|key| {
-                key.strip_prefix(&prefix).is_some_and(|number| {
-                    !number
-                        .parse::<u64>()
-                        .is_ok_and(|number| active.contains(&number))
+                key.strip_prefix(&prefix).is_some_and(|rest| {
+                    let (pr_repo, number) = if org_wide {
+                        match rest.split_once('#') {
+                            Some(parts) => parts,
+                            None => return false,
+                        }
+                    } else {
+                        (repo, rest)
+                    };
+                    !number.parse::<u64>().is_ok_and(|number| {
+                        active.contains(&crate::types::pr_store_key(repo, pr_repo, number))
+                    })
                 })
             })
             .cloned()

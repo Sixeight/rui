@@ -75,13 +75,15 @@ impl RepoStatus {
                         .into_iter()
                         .map(|change| change.label().to_string())
                         .collect(),
-                    muted: muted.contains(&pr.number),
+                    muted: muted.contains(&crate::types::pr_store_key(repo, &pr.repo, pr.number)),
                     agent: agent_states
                         .get(&crate::background_agent::agent_identity(
                             &pr.owner, &pr.repo, pr.number,
                         ))
                         .cloned(),
-                    section: groups.group_of(pr.number).map(str::to_string),
+                    section: groups
+                        .group_of(crate::types::pr_store_key(repo, &pr.repo, pr.number))
+                        .map(str::to_string),
                 })
                 .collect(),
         }

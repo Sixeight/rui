@@ -45,8 +45,34 @@ impl App {
         Ok(app)
     }
 
+    pub fn new_for_org_with_source_analyzer(
+        org: &str,
+        pr_target: Option<&str>,
+        analyzer: Arc<dyn rui_core::source::SourceAnalyzer>,
+    ) -> Result<Self> {
+        let mut app = Self::new_for_org(org, pr_target)?;
+        app.pipeline_context =
+            crate::pipeline::model::PipelineContext::with_source_analyzer(analyzer);
+        Ok(app)
+    }
+
     pub fn new() -> Result<Self> {
         Self::new_for_pr_target(None)
+    }
+
+    /// List PRs across every repository of `org` instead of the current checkout.
+    pub fn new_for_org(org: &str, pr_target: Option<&str>) -> Result<Self> {
+        let local_repo = LocalRepo {
+            root: PathBuf::new(),
+            owner: org.to_string(),
+            repo: crate::types::ORG_WIDE_REPO.to_string(),
+        };
+        let settings = Self::load_app_config();
+        let mut app = Self::build_base_app(local_repo, settings);
+        if let Some(target) = pr_target {
+            app.set_startup_pr_target(target)?;
+        }
+        Ok(app)
     }
 
     pub fn new_for_pr_target(pr_target: Option<&str>) -> Result<Self> {

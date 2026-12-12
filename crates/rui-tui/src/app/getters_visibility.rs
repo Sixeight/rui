@@ -190,7 +190,7 @@ impl App {
         }
         if self.hide_muted {
             let prs = &self.pull_requests;
-            indices.retain(|&i| !self.muted_prs.contains(&prs[i].number));
+            indices.retain(|&i| !self.muted_prs.contains(&self.pr_store_key(&prs[i])));
         }
         // While All/Other is selected but we still only have an involved-scoped
         // fetch, skip owner filtering so the list doesn't go empty mid-upgrade.
@@ -231,7 +231,7 @@ impl App {
         }
         let mut sections: Vec<Vec<usize>> = Vec::new();
         for index in indices {
-            let rank = self.pr_groups.section_rank(prs[index].number);
+            let rank = self.pr_groups.section_rank(self.pr_store_key(&prs[index]));
             if sections.len() <= rank {
                 sections.resize_with(rank + 1, Vec::new);
             }
@@ -242,7 +242,7 @@ impl App {
         for section in sections {
             let group = section
                 .first()
-                .and_then(|&index| self.pr_groups.group_of(prs[index].number));
+                .and_then(|&index| self.pr_groups.group_of(self.pr_store_key(&prs[index])));
             match group {
                 Some(name)
                     if self.pr_groups.is_collapsed(name) && self.search.query().is_empty() =>

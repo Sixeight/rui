@@ -814,8 +814,12 @@ impl App {
                 }
                 if let Some(target) = self.reaction_selector_target.take() {
                     let content = REACTION_NAMES[self.reaction_selector_index].to_string();
-                    let owner = self.local_repo.owner.clone();
-                    let repo = self.local_repo.repo.clone();
+                    let (owner, repo) = self
+                        .current_pr_key()
+                        .map(|(owner, repo, _)| (owner, repo))
+                        .unwrap_or_else(|| {
+                            (self.local_repo.owner.clone(), self.local_repo.repo.clone())
+                        });
                     self.apply_local_reaction(&target, &content);
                     self.pending_action = Some(PendingAction::AddReaction {
                         owner,

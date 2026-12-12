@@ -9,7 +9,7 @@ use super::{
 };
 use crate::types::{
     ChecksState, DiffFile, GitAttributesPatterns, PrLabel, PrListScope, PullRequest, ReviewState,
-    ReviewerInfo, ReviewerState,
+    ReviewerInfo, ReviewerState, is_org_wide,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -42,6 +42,9 @@ pub fn fetch_diff_patch(owner: &str, repo: &str, number: u64) -> Result<String> 
 #[tracing::instrument(skip_all)]
 pub fn fetch_review_requests(owner: &str, repo: &str, scope: PrListScope) -> Result<PrListFetch> {
     match scope {
+        PrListScope::AllOpen | PrListScope::Involved if is_org_wide(repo) => {
+            fetch_org_pr_list(owner, scope)
+        }
         PrListScope::AllOpen => fetch_all_open_pr_list(owner, repo),
         PrListScope::Involved | PrListScope::Mine => {
             fetch_searched_pr_list(owner, repo, scope, None)
@@ -110,13 +113,15 @@ fn fetch_history_pages(
             .nodes
             .iter()
             .map(|node| {
+                let (owner, repo, default_branch_name) =
+                    node_repository(node, owner, repo, &page.default_branch_name);
                 parse_pr_node(
                     node,
-                    owner,
-                    repo,
+                    &owner,
+                    &repo,
                     &page.viewer_login,
                     &Default::default(),
-                    &page.default_branch_name,
+                    &default_branch_name,
                 )
                 .context("Failed to parse a PR history node")
             })
@@ -306,10 +311,10 @@ fn fetch_searched_pr_list(
 
     // GitHub search returns 0 hits for `repo:X (author:@me OR …)`.
     // Query each involvement qualifier separately, but overlap their network waits.
-    let qualifiers: &[&str] = if scope == PrListScope::Mine {
-        &["author:@me"]
-    } else {
-        INVOLVED_SEARCH_QUALIFIERS
+    let qualifiers: &[&str] = match scope {
+        PrListScope::Mine => &["author:@me"],
+        PrListScope::AllOpen => &[""],
+        PrListScope::Involved => INVOLVED_SEARCH_QUALIFIERS,
     };
     let page_groups = fetch_involved_qualifier_pages(qualifiers, &|qualifier, cursor| {
         let after_clause = match &cursor {
@@ -349,16 +354,18 @@ fn fetch_searched_pr_list(
                 default_branch_name = page.default_branch_name;
             }
             for node in &page.nodes {
+                let (node_owner, node_repo, node_default_branch) =
+                    node_repository(node, owner, repo, &default_branch_name);
                 let pr = parse_pr_node(
                     node,
-                    owner,
-                    repo,
+                    &node_owner,
+                    &node_repo,
                     &username,
                     team_slugs,
-                    &default_branch_name,
+                    &node_default_branch,
                 )
                 .context("Failed to parse a PR list node")?;
-                if seen_numbers.insert(pr.number) {
+                if seen_numbers.insert((pr.owner.clone(), pr.repo.clone(), pr.number)) {
                     prs.push(pr);
                 }
             }
@@ -373,6 +380,198 @@ fn fetch_searched_pr_list(
         fetched_at,
         scope,
     })
+}
+
+/// Search pages of an org-wide list only carry ids; details are fetched in
+/// parallel batches so the list does not wait on one heavy page after another.
+const ORG_SEARCH_PAGE_SIZE: usize = 100;
+const ORG_DETAIL_BATCH_SIZE: usize = 25;
+const ORG_DETAIL_PARALLELISM: usize = 10;
+
+fn org_search_ids_query(owner: &str, search_query: &str, after_clause: &str) -> String {
+    format!(
+        r#"query {{
+                rateLimit {{ cost remaining resetAt }}
+                viewer {{ login }}
+                search(type: ISSUE, query: "{search_query}", first: {ORG_SEARCH_PAGE_SIZE}{after_clause}) {{
+                    nodes {{ ... on PullRequest {{ id number }} }}
+                    pageInfo {{ hasNextPage endCursor }}
+                }}
+                repositoryOwner(login: "{owner}") {{ __typename }}
+            }}"#
+    )
+}
+
+fn org_pr_details_query(ids: &[String]) -> String {
+    let ids = ids
+        .iter()
+        .map(|id| format!("\"{id}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Merge state is the slow part of the list query; the checks refresh that
+    // follows every list fetch fills it in.
+    let fields = pr_list_node_fields()
+        .lines()
+        .filter(|line| !matches!(line.trim(), "mergeable" | "mergeStateStatus"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        r#"query {{
+                rateLimit {{ cost remaining resetAt }}
+                nodes(ids: [{ids}]) {{
+                    ... on PullRequest {{
+                        {fields}
+                        repository {{ name owner {{ login }} defaultBranchRef {{ name }} }}
+                    }}
+                }}
+            }}"#
+    )
+}
+
+fn parse_rate_limit(json: &serde_json::Value) -> Option<RateLimit> {
+    let rate_limit = json["data"]["rateLimit"].as_object()?;
+    Some(RateLimit {
+        cost: rate_limit.get("cost")?.as_u64()?,
+        remaining: rate_limit.get("remaining")?.as_u64()?,
+        reset_at: rate_limit.get("resetAt")?.as_str()?.to_owned(),
+    })
+}
+
+/// Unique ids in first-seen order across every qualifier's search pages.
+fn unique_search_ids(page_groups: &[Vec<PrListPage>]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    page_groups
+        .iter()
+        .flatten()
+        .flat_map(|page| page.nodes.iter())
+        .filter_map(|node| node["id"].as_str())
+        .filter(|id| seen.insert(id.to_string()))
+        .map(str::to_string)
+        .collect()
+}
+
+fn fetch_org_pr_list(owner: &str, scope: PrListScope) -> Result<PrListFetch> {
+    let fetched_at = unix_timestamp_secs();
+    let qualifiers: &[&str] = match scope {
+        PrListScope::AllOpen => &[""],
+        _ => INVOLVED_SEARCH_QUALIFIERS,
+    };
+    let page_groups = fetch_involved_qualifier_pages(qualifiers, &|qualifier, cursor| {
+        let after_clause = cursor.map_or_else(String::new, |c| format!(r#", after: "{c}""#));
+        let search_query = involved_prs_search_query(
+            owner,
+            crate::types::ORG_WIDE_REPO,
+            qualifier,
+            PrListScope::Involved,
+        );
+        let query = org_search_ids_query(owner, &search_query, &after_clause);
+        let output = run_graphql_query(&query).context("Failed to fetch PR list")?;
+        if !output.success() {
+            anyhow::bail!("{}", format_graphql_failure(&output));
+        }
+        let json = output.into_text_json("Failed to parse PR list response")?;
+        parse_involved_pr_list_page(&json)
+    })?;
+
+    let username = page_groups
+        .iter()
+        .flatten()
+        .find_map(|page| (!page.viewer_login.is_empty()).then_some(page.viewer_login.clone()))
+        .context("Missing viewer login in org PR list response")?;
+    let owner_type = page_groups
+        .iter()
+        .flatten()
+        .find_map(|page| page.owner_type.as_deref());
+    let team_slugs = if should_fetch_user_teams(owner_type) {
+        get_user_teams_for(owner, &username)
+    } else {
+        static NO_TEAMS: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+        NO_TEAMS.get_or_init(std::collections::HashSet::new)
+    };
+    let mut rate_limit = page_groups.iter().flatten().fold(None, |acc, page| {
+        merge_rate_limit(acc, page.rate_limit.clone())
+    });
+
+    let ids = unique_search_ids(&page_groups);
+    let batches: Vec<&[String]> = ids.chunks(ORG_DETAIL_BATCH_SIZE).collect();
+    let mut detail_pages: Vec<Result<serde_json::Value>> = Vec::with_capacity(batches.len());
+    for wave in batches.chunks(ORG_DETAIL_PARALLELISM) {
+        let results = std::thread::scope(|scope| {
+            let handles = wave
+                .iter()
+                .map(|batch| {
+                    scope.spawn(move || {
+                        let output = run_graphql_query(&org_pr_details_query(batch))
+                            .context("Failed to fetch PR details")?;
+                        if !output.success() {
+                            anyhow::bail!("{}", format_graphql_failure(&output));
+                        }
+                        output.into_text_json("Failed to parse PR details response")
+                    })
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("PR details worker panicked"))?
+                })
+                .collect::<Vec<_>>()
+        });
+        detail_pages.extend(results);
+    }
+
+    let mut prs = Vec::with_capacity(ids.len());
+    for page in detail_pages {
+        let json = page?;
+        rate_limit = merge_rate_limit(rate_limit, parse_rate_limit(&json));
+        for node in json["data"]["nodes"].as_array().into_iter().flatten() {
+            if node["number"].as_u64().is_none() {
+                continue;
+            }
+            let (node_owner, node_repo, default_branch) = node_repository(node, owner, "", "");
+            let pr = parse_pr_node(
+                node,
+                &node_owner,
+                &node_repo,
+                &username,
+                team_slugs,
+                &default_branch,
+            )
+            .context("Failed to parse a PR list node")?;
+            prs.push(pr);
+        }
+    }
+    prs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+    Ok(PrListFetch {
+        prs,
+        rate_limit,
+        fetched_at,
+        scope,
+    })
+}
+
+/// Owner, repository and default branch of a searched PR node. Org-wide searches
+/// select them per node; single-repository searches fall back to the list's repo.
+fn node_repository(
+    node: &serde_json::Value,
+    owner: &str,
+    repo: &str,
+    default_branch_name: &str,
+) -> (String, String, String) {
+    let repository = &node["repository"];
+    let node_owner = repository["owner"]["login"].as_str().unwrap_or(owner);
+    let node_repo = repository["name"].as_str().unwrap_or(repo);
+    let node_default_branch = repository["defaultBranchRef"]["name"]
+        .as_str()
+        .unwrap_or(default_branch_name);
+    (
+        node_owner.to_string(),
+        node_repo.to_string(),
+        node_default_branch.to_string(),
+    )
 }
 
 fn should_fetch_user_teams(owner_type: Option<&str>) -> bool {
@@ -589,6 +788,7 @@ fn parse_involved_pr_list_page(json: &serde_json::Value) -> Result<PrListPage> {
         .to_owned();
     let owner_type = json["data"]["repository"]["owner"]["__typename"]
         .as_str()
+        .or_else(|| json["data"]["repositoryOwner"]["__typename"].as_str())
         .map(str::to_owned);
 
     Ok(PrListPage {
@@ -1248,10 +1448,17 @@ fn involved_prs_search_query(
     qualifier: &str,
     scope: PrListScope,
 ) -> String {
-    if scope == PrListScope::Mine {
-        format!("is:pr repo:{owner}/{repo} author:@me sort:updated-desc")
+    let target = if is_org_wide(repo) {
+        format!("org:{owner}")
     } else {
-        format!("is:pr is:open repo:{owner}/{repo} {qualifier}")
+        format!("repo:{owner}/{repo}")
+    };
+    if scope == PrListScope::Mine {
+        format!("is:pr {target} author:@me sort:updated-desc")
+    } else {
+        format!("is:pr is:open {target} {qualifier}")
+            .trim_end()
+            .to_string()
     }
 }
 
@@ -1266,7 +1473,7 @@ fn involved_prs_query(
     // GraphQL charges for `first` × nested connections, not rows returned:
     // these sizes keep each page at 1 point.
     let page_size = if scope == PrListScope::Mine { 50 } else { 20 };
-    let fields = if scope == PrListScope::Mine {
+    let base_fields = if scope == PrListScope::Mine {
         r#"number state title author { login }
             createdAt updatedAt isDraft
             headRefName headRefOid baseRefName
@@ -1278,6 +1485,24 @@ fn involved_prs_query(
             stackAutoMergeRequest: autoMergeRequest(includeStack: true) { enabledAt }"#
     } else {
         pr_list_node_fields()
+    };
+    let org_wide = is_org_wide(repo);
+    let fields = if org_wide {
+        format!(
+            "{base_fields}\n repository {{ name owner {{ login }} defaultBranchRef {{ name }} }}"
+        )
+    } else {
+        base_fields.to_string()
+    };
+    let repository_selection = if org_wide {
+        format!(r#"repositoryOwner(login: "{owner}") {{ __typename }}"#)
+    } else {
+        format!(
+            r#"repository(owner: "{owner}", name: "{repo}") {{
+                    defaultBranchRef {{ name }}
+                    owner {{ __typename }}
+                }}"#
+        )
     };
     let mut search_query = involved_prs_search_query(owner, repo, qualifier, scope);
     if scope == PrListScope::Mine
@@ -1303,10 +1528,7 @@ fn involved_prs_query(
                     }}
                     pageInfo {{ hasNextPage endCursor }}
                 }}
-                repository(owner: "{owner}", name: "{repo}") {{
-                    defaultBranchRef {{ name }}
-                    owner {{ __typename }}
-                }}
+                {repository_selection}
             }}"#
     )
 }
@@ -3698,6 +3920,44 @@ mod tests {
             let restored: PullRequest = serde_json::from_str(&saved).unwrap();
             assert_eq!(restored.state, expected);
         }
+    }
+
+    #[test]
+    fn org_wide_search_queries_span_every_repository_of_the_owner() {
+        let org = crate::types::ORG_WIDE_REPO;
+        assert_eq!(
+            involved_prs_search_query("acme", org, "review-requested:@me", PrListScope::Involved),
+            "is:pr is:open org:acme review-requested:@me"
+        );
+        assert_eq!(
+            involved_prs_search_query("acme", org, "", PrListScope::AllOpen),
+            "is:pr is:open org:acme"
+        );
+        let query = involved_prs_query("acme", org, "", "", PrListScope::AllOpen, None);
+        assert!(query.contains("repository { name owner { login } defaultBranchRef { name } }"));
+        assert!(query.contains(r#"repositoryOwner(login: "acme")"#));
+        assert!(!query.contains("repository(owner:"));
+    }
+
+    #[test]
+    fn node_repository_prefers_the_repository_selected_on_the_node() {
+        let node = serde_json::json!({
+            "number": 3,
+            "repository": {
+                "name": "web",
+                "owner": { "login": "acme" },
+                "defaultBranchRef": { "name": "develop" }
+            }
+        });
+        assert_eq!(
+            node_repository(&node, "acme", crate::types::ORG_WIDE_REPO, ""),
+            ("acme".to_string(), "web".to_string(), "develop".to_string())
+        );
+        let bare = serde_json::json!({ "number": 3 });
+        assert_eq!(
+            node_repository(&bare, "acme", "api", "main"),
+            ("acme".to_string(), "api".to_string(), "main".to_string())
+        );
     }
 
     #[test]

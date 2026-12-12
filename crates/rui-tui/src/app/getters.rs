@@ -82,7 +82,26 @@ impl App {
     }
 
     pub fn repository_label(&self) -> String {
+        if self.org_wide() {
+            return format!("{} (all repositories)", self.local_repo.owner);
+        }
         format!("{}/{}", self.local_repo.owner, self.local_repo.repo)
+    }
+
+    /// Whether the list spans every repository of the owner (`rui --org`).
+    pub fn org_wide(&self) -> bool {
+        crate::types::is_org_wide(&self.local_repo.repo)
+    }
+
+    /// Whether `owner/repo` belongs to the repository (or org) this list covers.
+    pub(crate) fn repo_in_scope(&self, owner: &str, repo: &str) -> bool {
+        crate::types::repo_in_scope(&self.local_repo.owner, &self.local_repo.repo, owner, repo)
+    }
+
+    /// Key for per-PR local state (mutes, sections, marks) that stays unique
+    /// across repositories in org-wide lists.
+    pub(crate) fn pr_store_key(&self, pr: &crate::types::PullRequest) -> u64 {
+        crate::types::pr_store_key(&self.local_repo.repo, &pr.repo, pr.number)
     }
 
     pub fn always_show_labels(&self) -> &[String] {

@@ -38,10 +38,16 @@ pub fn parse_pr_url_input(
             return None;
         }
         let number = num_str.parse::<u64>().ok().filter(|&n| n > 0)?;
+        if rui_core::types::is_org_wide(local_repo) {
+            if repo_part.is_empty() {
+                return None;
+            }
+            return Some((local_owner.to_string(), repo_part.to_string(), number));
+        }
         return Some((local_owner.to_string(), local_repo.to_string(), number));
     }
 
-    if local_owner.is_empty() || local_repo.is_empty() {
+    if local_owner.is_empty() || local_repo.is_empty() || rui_core::types::is_org_wide(local_repo) {
         return None;
     }
     let number = input.parse::<u64>().ok().filter(|&n| n > 0)?;
@@ -335,6 +341,21 @@ mod tests {
         let mut custom_message = make_ta("custom message");
         cycle_messages(&mut custom_message, TEST_MESSAGES, false);
         assert_eq!(textarea_text(&custom_message), "custom message");
+    }
+
+    #[test]
+    fn parse_pr_url_input_resolves_repo_hash_number_against_the_org_in_org_wide_mode() {
+        let org = rui_core::types::ORG_WIDE_REPO;
+        assert_eq!(
+            parse_pr_url_input("api#12", "acme", org),
+            Some(("acme".to_string(), "api".to_string(), 12))
+        );
+        assert_eq!(parse_pr_url_input("12", "acme", org), None);
+        assert_eq!(parse_pr_url_input("#12", "acme", org), None);
+        assert_eq!(
+            parse_pr_url_input("https://github.com/acme/web/pull/3", "acme", org),
+            Some(("acme".to_string(), "web".to_string(), 3))
+        );
     }
 
     #[test]

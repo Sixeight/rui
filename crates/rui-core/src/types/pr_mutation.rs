@@ -106,7 +106,7 @@ pub fn reconcile_pr_mutations(
     scope: PrListScope,
 ) {
     mutations.retain_mut(|mutation| {
-        if mutation.key.0 != owner || mutation.key.1 != repo {
+        if !super::repo_in_scope(owner, repo, &mutation.key.0, &mutation.key.1) {
             return true;
         }
         if scope == PrListScope::AllOpen && mutation.source == PrMutationSource::Checks {

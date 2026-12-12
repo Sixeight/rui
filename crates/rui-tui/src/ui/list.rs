@@ -42,6 +42,8 @@ struct ListRowContext<'a> {
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct PrListColumns {
     repo: usize,
+    /// Every visible PR shares one owner, so the repo column drops `owner/`.
+    repo_name_only: bool,
     number: usize,
     commit_type: usize,
     scope: usize,
@@ -324,8 +326,11 @@ fn pr_list_columns_with_priority(
     let prs = || visible.iter().filter_map(|&index| pull_requests.get(index));
     let max_of = |f: &dyn Fn(&crate::types::PullRequest) -> usize| prs().map(f).max().unwrap_or(0);
 
+    let repo_name_only = prs()
+        .next()
+        .is_some_and(|first| prs().all(|pr| pr.owner == first.owner));
     let repo = if show_repo {
-        max_of(&|pr| pr.full_repo().width())
+        max_of(&|pr| repo_column_text(pr, repo_name_only).width())
     } else {
         0
     };
@@ -363,6 +368,7 @@ fn pr_list_columns_with_priority(
         + if scope > 0 { scope + 1 } else { 0 };
     let mut wide = PrListColumns {
         repo,
+        repo_name_only,
         number,
         commit_type,
         scope,
@@ -410,6 +416,7 @@ fn pr_list_columns_with_priority(
             (row_width as usize).saturating_sub(compact_prefix_width(compact_repo_width));
         return PrListColumns {
             repo: compact_repo_width,
+            repo_name_only,
             number: 0,
             commit_type: 0,
             scope: 0,
@@ -1370,7 +1377,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
                                     always_show_labels: app.always_show_labels(),
                                     selected,
                                     marked,
-                                    is_muted: app.is_muted(pr.number),
+                                    is_muted: app.is_muted(app.pr_store_key(pr)),
                                     show_repo: common_repo.is_none(),
                                     local_mode: app.local_mode(),
                                     author_color: user_colors
@@ -2213,7 +2220,10 @@ fn build_pr_list_lines_with_badges_at(
     }
     if ctx.show_repo && (!ctx.columns.compact || ctx.columns.repo > 0) {
         top.push(Span::styled(
-            fit_to_width(&pr.full_repo(), ctx.columns.repo),
+            fit_to_width(
+                &repo_column_text(pr, ctx.columns.repo_name_only),
+                ctx.columns.repo,
+            ),
             Style::default().fg(crate::ui::theme::cyan()),
         ));
         top.push(Span::raw(if ctx.columns.compact { " " } else { "  " }));
@@ -2782,6 +2792,14 @@ fn list_title_spans(app: &App, visible: &[usize]) -> Vec<Span<'static>> {
         )],
     ));
     spans
+}
+
+fn repo_column_text(pr: &crate::types::PullRequest, name_only: bool) -> String {
+    if name_only {
+        pr.repo.clone()
+    } else {
+        pr.full_repo()
+    }
 }
 
 fn common_visible_repo(
@@ -3969,6 +3987,27 @@ mod tests {
         assert!(columns.review > 0);
         assert!(columns.additions > 0);
         assert!(columns.deletions > 0);
+    }
+
+    #[test]
+    fn pr_list_columns_show_repo_names_only_when_every_pr_shares_an_owner() {
+        let mut api = make_pr();
+        api.owner = "acme".into();
+        api.repo = "api".into();
+        let mut storefront = make_pr();
+        storefront.owner = "acme".into();
+        storefront.repo = "storefront".into();
+        let prs = [api, storefront];
+
+        let columns = pr_list_columns(&[0, 1], &prs, 240, true, false);
+        assert!(columns.repo_name_only);
+        assert_eq!(columns.repo, "storefront".len());
+
+        let mut other = prs.clone();
+        other[1].owner = "other".into();
+        let columns = pr_list_columns(&[0, 1], &other, 240, true, false);
+        assert!(!columns.repo_name_only);
+        assert_eq!(columns.repo, "other/storefront".len());
     }
 
     #[test]

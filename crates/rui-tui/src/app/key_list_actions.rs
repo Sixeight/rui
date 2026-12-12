@@ -83,8 +83,7 @@ impl App {
         let can_move = !in_review
             && !self.show_pr_history
             && pr.state == crate::types::PrState::Open
-            && pr.owner == self.local_repo.owner
-            && pr.repo == self.local_repo.repo;
+            && self.repo_in_scope(&pr.owner, &pr.repo);
         if pr.state != crate::types::PrState::Open {
             if !self.local_mode {
                 actions.push(ListAction::EditLabels);
@@ -337,7 +336,7 @@ impl App {
                 self.open_section_move(
                     targets
                         .into_iter()
-                        .map(|index| self.pull_requests[index].number)
+                        .map(|index| self.pr_store_key(&self.pull_requests[index]))
                         .collect(),
                     None,
                 );

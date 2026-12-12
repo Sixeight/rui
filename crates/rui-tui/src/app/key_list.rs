@@ -541,9 +541,11 @@ impl App {
             }
             targets
         };
-        let muted = targets
-            .iter()
-            .any(|&index| !self.muted_prs.contains(&self.pull_requests[index].number));
+        let muted = targets.iter().any(|&index| {
+            !self
+                .muted_prs
+                .contains(&self.pr_store_key(&self.pull_requests[index]))
+        });
         self.set_muted_indices(&targets, muted);
         let visible_after = self.visible_prs();
         if !visible_after.contains(&self.selected_index) {
@@ -570,10 +572,11 @@ impl App {
             let Some(pr) = self.pull_requests.get(index) else {
                 continue;
             };
+            let key = self.pr_store_key(pr);
             let updated = if muted {
-                self.muted_prs.insert(pr.number)
+                self.muted_prs.insert(key)
             } else {
-                self.muted_prs.remove(&pr.number)
+                self.muted_prs.remove(&key)
             };
             if updated {
                 changed += 1;

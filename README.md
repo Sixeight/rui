@@ -101,7 +101,13 @@ rui --local
 
 # Or jump directly to a specific PR (works outside a git repo too)
 rui https://github.com/owner/repo/pull/123
+
+# Or list pull requests across every repository of an organization
+# (works outside a git repo; open one with `repo#123` or a PR URL)
+rui --org acme
 ```
+
+With `--org`, the list, filters, mutes, sections, and the MCP server (`rui mcp --repo acme/@org`) cover every repository of the owner. Local checkouts and PR Agents still need `rui` started inside that PR's repository.
 
 ### 30-second cheat sheet
 

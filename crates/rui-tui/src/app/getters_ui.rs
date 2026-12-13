@@ -906,6 +906,7 @@ mod tests {
             state: crate::types::PrState::Open,
             created_at: "2026-03-07T09:00:00Z".to_string(),
             updated_at: "2026-03-07T10:14:00Z".to_string(),
+            closed_at: None,
             checks_state: crate::types::ChecksState::Pending,
             status_hydrated: false,
             details_hydrated: false,

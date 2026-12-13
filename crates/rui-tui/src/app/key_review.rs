@@ -398,6 +398,7 @@ mod tests {
             state: crate::types::PrState::Open,
             created_at: "2024-01-01T00:00:00Z".to_string(),
             updated_at: "2024-01-01T00:00:00Z".to_string(),
+            closed_at: None,
             checks_state: ChecksState::Unknown,
             status_hydrated: false,
             details_hydrated: false,

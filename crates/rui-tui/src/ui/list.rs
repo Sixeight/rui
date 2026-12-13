@@ -249,15 +249,6 @@ fn compact_action_mark(pr: &crate::types::PullRequest, is_muted: bool) -> Span<'
     }
 }
 
-/// Scope and subject only: the commit type and the number cost columns a phone
-/// cannot spare.
-fn compact_title_width(title: &str) -> usize {
-    match parse_conventional_title(title) {
-        Some(parsed) => parsed.scope.map_or(0, |scope| scope.width() + 1) + parsed.subject.width(),
-        None => title.width(),
-    }
-}
-
 /// Scope and subject cut to `width` columns with an ellipsis and right-padded
 /// to it, so the suffix columns line up across rows.
 fn compact_title_spans(
@@ -311,6 +302,47 @@ fn pr_list_columns(
     )
 }
 
+fn decimal_digits(mut n: u64) -> usize {
+    let mut digits = 1;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+fn assignee_group_width(pr: &crate::types::PullRequest) -> usize {
+    if pr.assignees.is_empty() || pr.assignees.iter().all(|a| a == &pr.author) {
+        return 0;
+    }
+    spans_width(&assignee_group(pr, None))
+}
+
+fn review_group_width(pr: &crate::types::PullRequest, local_mode: bool) -> usize {
+    if local_mode {
+        return 0;
+    }
+    if pr.review_decision.is_none()
+        && pr.reviewers.is_empty()
+        && pr.required_approving_review_count == 0
+        && !pr.requires_code_owner_reviews
+    {
+        return 2 + "—".width();
+    }
+    spans_width(&review_group(pr, local_mode))
+}
+
+fn comments_group_width(pr: &crate::types::PullRequest) -> usize {
+    if pr.state == crate::types::PrState::Open
+        && pr.is_author
+        && pr.unresolved_review_thread_count > 0
+    {
+        spans_width(&comments_group(pr))
+    } else {
+        0
+    }
+}
+
 fn pr_list_columns_with_priority(
     visible: &[usize],
     pull_requests: &[crate::types::PullRequest],
@@ -321,38 +353,61 @@ fn pr_list_columns_with_priority(
 ) -> PrListColumns {
     use unicode_width::UnicodeWidthStr;
 
-    let prs = || visible.iter().filter_map(|&index| pull_requests.get(index));
-    let max_of = |f: &dyn Fn(&crate::types::PullRequest) -> usize| prs().map(f).max().unwrap_or(0);
+    let mut repo = 0usize;
+    let mut number_digits = 0usize;
+    let mut author = 0usize;
+    let mut commit_type = 0usize;
+    let mut scope = 0usize;
+    let mut title_subject_max = 0usize;
+    let mut compact_title_max = 0usize;
+    let mut branch = 0usize;
+    let mut assignees = 0usize;
+    let mut review = 0usize;
+    let mut comments = 0usize;
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    let mut labels = 0usize;
 
-    let repo = if show_repo {
-        max_of(&|pr| pr.full_repo().width())
-    } else {
-        0
-    };
-    let number_digits = max_of(&|pr| pr.number.to_string().len());
+    for pr in visible.iter().filter_map(|&index| pull_requests.get(index)) {
+        if show_repo {
+            repo = repo.max(pr.owner.width() + 1 + pr.repo.width());
+        }
+        number_digits = number_digits.max(decimal_digits(pr.number));
+        author = author.max(pr.author.width());
+        if let Some(parsed) = parse_conventional_title(&pr.title) {
+            commit_type = commit_type.max(commit_type_text(&parsed).width());
+            let scope_width = parsed.scope.map_or(0, |s| s.width());
+            if scope_width > 0 {
+                scope = scope.max(scope_width);
+            }
+            let subject_width = parsed.subject.width();
+            title_subject_max = title_subject_max.max(subject_width);
+            compact_title_max = compact_title_max
+                .max(if scope_width > 0 { scope_width + 1 } else { 0 } + subject_width);
+        } else {
+            let title_width = pr.title.width();
+            title_subject_max = title_subject_max.max(title_width);
+            compact_title_max = compact_title_max.max(title_width);
+        }
+        branch = branch.max(pr.head_ref_name.width());
+        assignees = assignees.max(assignee_group_width(pr));
+        review = review.max(review_group_width(pr, local_mode));
+        comments = comments.max(comments_group_width(pr));
+        if has_diffstat(pr) {
+            additions = additions.max(3 + decimal_digits(pr.additions));
+            deletions = deletions.max(2 + decimal_digits(pr.deletions));
+        }
+        if !pr.labels.is_empty() {
+            labels = labels.max(spans_width(&build_pr_label_spans_with_priority(
+                pr,
+                always_show_labels,
+            )));
+        }
+    }
+
     let number = number_digits.max(5);
-    let author = max_of(&|pr| pr.author.width());
-    let commit_type = max_of(&|pr| {
-        parse_conventional_title(&pr.title)
-            .map(|parsed| commit_type_text(&parsed).width())
-            .unwrap_or(0)
-    })
-    .min(COMMIT_TYPE_COLUMN_MAX);
-    let scope = max_of(&|pr| {
-        parse_conventional_title(&pr.title)
-            .and_then(|parsed| parsed.scope)
-            .map(|scope| scope.width())
-            .unwrap_or(0)
-    });
-    let branch = max_of(&|pr| pr.head_ref_name.width()).min(BRANCH_COLUMN_MAX);
-
-    let assignees = max_of(&|pr| spans_width(&assignee_group(pr, None)));
-    let review = max_of(&|pr| spans_width(&review_group(pr, local_mode)));
-    let comments = max_of(&|pr| spans_width(&comments_group(pr)));
-    let additions = max_of(&|pr| spans_width(&additions_group(pr)));
-    let deletions = max_of(&|pr| spans_width(&deletions_group(pr)));
-    let labels =
-        max_of(&|pr| spans_width(&build_pr_label_spans_with_priority(pr, always_show_labels)));
+    let commit_type = commit_type.min(COMMIT_TYPE_COLUMN_MAX);
+    let branch = branch.min(BRANCH_COLUMN_MAX);
 
     // Fixed prefix: mark, selection, stack connector, checks/conflict, gap, state.
     let prefix = 11
@@ -413,7 +468,7 @@ fn pr_list_columns_with_priority(
             number: 0,
             commit_type: 0,
             scope: 0,
-            title: max_of(&|pr| compact_title_width(&pr.title)).min(title_budget),
+            title: compact_title_max.min(title_budget),
             branch,
             author,
             assignees,
@@ -427,7 +482,7 @@ fn pr_list_columns_with_priority(
         };
     }
     PrListColumns {
-        title: max_of(&|pr| title_subject(&pr.title).width()).min(available_title_width),
+        title: title_subject_max.min(available_title_width),
         ..wide
     }
 }
@@ -457,6 +512,7 @@ struct PrListDerived {
 struct PrListDerivedCache {
     visible: std::rc::Rc<Vec<usize>>,
     pr_version: usize,
+    show_pr_history: bool,
     common_repo: Option<String>,
     stack_connectors: std::rc::Rc<HashMap<usize, &'static str>>,
     visible_pos_by_pr: std::rc::Rc<HashMap<usize, usize>>,
@@ -471,10 +527,12 @@ thread_local! {
 
 fn cached_pr_list_derived(visible: &std::rc::Rc<Vec<usize>>, app: &App) -> PrListDerived {
     let pr_version = app.pr_version();
+    let show_pr_history = app.show_pr_history();
     PR_LIST_DERIVED_CACHE.with(|cell| {
         if let Some(cached) = cell.borrow().as_ref()
             && std::rc::Rc::ptr_eq(&cached.visible, visible)
             && cached.pr_version == pr_version
+            && cached.show_pr_history == show_pr_history
         {
             return PrListDerived {
                 common_repo: cached.common_repo.clone(),
@@ -484,7 +542,11 @@ fn cached_pr_list_derived(visible: &std::rc::Rc<Vec<usize>>, app: &App) -> PrLis
         }
 
         let common_repo = common_visible_repo(visible, app.pull_requests());
-        let stack_connectors = std::rc::Rc::new(stack_connectors(visible, app.pull_requests()));
+        let stack_connectors = std::rc::Rc::new(if show_pr_history {
+            HashMap::new()
+        } else {
+            stack_connectors(visible, app.pull_requests())
+        });
         let visible_pos_by_pr = std::rc::Rc::new(
             visible
                 .iter()
@@ -495,6 +557,7 @@ fn cached_pr_list_derived(visible: &std::rc::Rc<Vec<usize>>, app: &App) -> PrLis
         *cell.borrow_mut() = Some(PrListDerivedCache {
             visible: std::rc::Rc::clone(visible),
             pr_version,
+            show_pr_history,
             common_repo: common_repo.clone(),
             stack_connectors: std::rc::Rc::clone(&stack_connectors),
             visible_pos_by_pr: std::rc::Rc::clone(&visible_pos_by_pr),
@@ -561,22 +624,28 @@ fn pr_list_visible_bounds(
     (first, last)
 }
 
-fn pr_list_max_row_width(
+#[allow(clippy::too_many_arguments)]
+fn pr_list_max_row_width_with_flat(
     columns: PrListColumns,
     row_badge_width: usize,
     agent_column_width: usize,
     show_repo: bool,
     list_rows: &[crate::app::pr_sections::PrListRow],
     items_width: usize,
+    flat_rows: bool,
 ) -> usize {
     let mut max_width = 0usize;
     let mut has_pr = false;
-    for row in list_rows {
-        match row {
-            crate::app::pr_sections::PrListRow::Pr(_) => has_pr = true,
-            crate::app::pr_sections::PrListRow::Group { name, count, .. } => {
-                let header_min = 4 + name.width() + 3 + count.to_string().len();
-                max_width = max_width.max(items_width.max(header_min));
+    if flat_rows {
+        has_pr = !list_rows.is_empty();
+    } else {
+        for row in list_rows {
+            match row {
+                crate::app::pr_sections::PrListRow::Pr(_) => has_pr = true,
+                crate::app::pr_sections::PrListRow::Group { name, count, .. } => {
+                    let header_min = 4 + name.width() + 3 + decimal_digits(*count as u64);
+                    max_width = max_width.max(items_width.max(header_min));
+                }
             }
         }
     }
@@ -627,6 +696,26 @@ fn pr_list_max_row_width(
         max_width = max_width.max(head + tail);
     }
     max_width
+}
+
+#[cfg(test)]
+fn pr_list_max_row_width(
+    columns: PrListColumns,
+    row_badge_width: usize,
+    agent_column_width: usize,
+    show_repo: bool,
+    list_rows: &[crate::app::pr_sections::PrListRow],
+    items_width: usize,
+) -> usize {
+    pr_list_max_row_width_with_flat(
+        columns,
+        row_badge_width,
+        agent_column_width,
+        show_repo,
+        list_rows,
+        items_width,
+        false,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1294,9 +1383,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
             } else {
                 (items_area, None)
             };
-            let show_agents = visible
-                .iter()
-                .any(|&index| app.background_agent_available(&app.pull_requests()[index]));
+            let show_agents = app.has_available_background_agents()
+                && visible
+                    .iter()
+                    .any(|&index| app.background_agent_available(&app.pull_requests()[index]));
             let agent_column_width = if show_agents {
                 super::BACKGROUND_AGENT_MARKER.width() + 1
             } else {
@@ -1309,21 +1399,27 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 common_repo.is_none(),
                 agent_column_width,
             );
-            let longest_row_width = pr_list_max_row_width(
+            let flat_rows = list_rows.len() == visible.len();
+            let longest_row_width = pr_list_max_row_width_with_flat(
                 columns,
                 row_badge_width,
                 agent_column_width,
                 common_repo.is_none(),
                 &list_rows,
                 items_area.width as usize,
+                flat_rows,
             );
             let max_h_scroll = longest_row_width.saturating_sub(items_area.width as usize);
             app.set_list_h_scroll_max(max_h_scroll);
             let h_scroll = app.list_h_scroll().min(max_h_scroll);
 
-            let selected_pos = list_rows
-                .iter()
-                .position(|row| app.pr_list_row_selected(row));
+            let selected_pos = if flat_rows && app.focused_pr_group().is_none() {
+                visible_pos_by_pr.get(&app.selected_index()).copied()
+            } else {
+                list_rows
+                    .iter()
+                    .position(|row| app.pr_list_row_selected(row))
+            };
             let mut list_state = app.pr_list_state();
             if selected_pos.is_none() {
                 *list_state.offset_mut() = 0;
@@ -1394,6 +1490,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
                                     Span::raw("  ")
                                 },
                                 connector,
+                                app.show_pr_history(),
+                                app.sort_key(),
                                 now,
                             );
                             for line in &mut lines {
@@ -1467,16 +1565,22 @@ pub fn draw(frame: &mut Frame, app: &App) {
                     info_area,
                 );
             }
-            let total_visual_rows: usize = list_rows
-                .iter()
-                .enumerate()
-                .map(|(pos, row)| pr_list_row_height(pos, row))
-                .sum();
-            let offset_visual_rows: usize = list_rows[..first_visible]
-                .iter()
-                .enumerate()
-                .map(|(pos, row)| pr_list_row_height(pos, row))
-                .sum();
+            let (total_visual_rows, offset_visual_rows) = if flat_rows {
+                (list_rows.len(), first_visible)
+            } else {
+                (
+                    list_rows
+                        .iter()
+                        .enumerate()
+                        .map(|(pos, row)| pr_list_row_height(pos, row))
+                        .sum(),
+                    list_rows[..first_visible]
+                        .iter()
+                        .enumerate()
+                        .map(|(pos, row)| pr_list_row_height(pos, row))
+                        .sum(),
+                )
+            };
             super::scrollbar::render_border_scrollbar(
                 frame,
                 list_area,
@@ -2143,6 +2247,8 @@ fn build_pr_list_lines_with_badges(
         badge_width,
         agent_marker,
         stack_connector,
+        false,
+        crate::types::SortKey::Updated,
         time::OffsetDateTime::now_utc(),
     )
 }
@@ -2155,6 +2261,8 @@ fn build_pr_list_lines_with_badges_at(
     badge_width: usize,
     agent_marker: Span<'static>,
     stack_connector: &'static str,
+    show_pr_history: bool,
+    sort_key: crate::types::SortKey,
     now: time::OffsetDateTime,
 ) -> Vec<Line<'static>> {
     let selected_style = if ctx.selected {
@@ -2192,7 +2300,7 @@ fn build_pr_list_lines_with_badges_at(
                 Span::raw("  ")
             },
             Span::styled(selection_marker(ctx.selected), selected_style),
-            if pr.conflicting {
+            if pr.state == crate::types::PrState::Open && pr.conflicting {
                 Span::styled(
                     super::icons::conflict_marker(),
                     Style::default().fg(crate::ui::theme::red()),
@@ -2289,6 +2397,8 @@ fn build_pr_list_lines_with_badges_at(
         ctx.columns,
         ctx.local_mode,
         ctx.always_show_labels,
+        show_pr_history,
+        sort_key,
         now,
     ));
 
@@ -2606,6 +2716,35 @@ fn creation_age_label_and_color(iso: &str, now: time::OffsetDateTime) -> (String
     (label, color)
 }
 
+fn row_age_label_and_color(
+    pr: &crate::types::PullRequest,
+    show_pr_history: bool,
+    sort_key: crate::types::SortKey,
+    now: time::OffsetDateTime,
+) -> (String, Color) {
+    if !show_pr_history {
+        return creation_age_label_and_color(&pr.created_at, now);
+    }
+    let timestamp = match sort_key {
+        crate::types::SortKey::Created => pr.created_at.as_str(),
+        _ => {
+            let effective = pr.effective_updated_at();
+            if effective.is_empty() {
+                pr.created_at.as_str()
+            } else {
+                effective
+            }
+        }
+    };
+    let (label, color) = creation_age_label_and_color(timestamp, now);
+    let color = if pr.state == crate::types::PrState::Open {
+        color
+    } else {
+        crate::ui::theme::dark_gray()
+    };
+    (label, color)
+}
+
 #[cfg(test)]
 fn format_creation_age(iso: &str, now: time::OffsetDateTime) -> String {
     creation_age_label_and_color(iso, now).0
@@ -2631,10 +2770,13 @@ fn build_pr_list_suffix_spans(
         columns,
         local_mode,
         &[],
+        false,
+        crate::types::SortKey::Updated,
         time::OffsetDateTime::now_utc(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_pr_list_suffix_spans_with_priority_at(
     pr: &crate::types::PullRequest,
     author_color: Color,
@@ -2642,9 +2784,11 @@ fn build_pr_list_suffix_spans_with_priority_at(
     columns: PrListColumns,
     local_mode: bool,
     always_show_labels: &[String],
+    show_pr_history: bool,
+    sort_key: crate::types::SortKey,
     now: time::OffsetDateTime,
 ) -> Vec<Span<'static>> {
-    let (age_label, age_color) = creation_age_label_and_color(&pr.created_at, now);
+    let (age_label, age_color) = row_age_label_and_color(pr, show_pr_history, sort_key, now);
     let mut suffix = vec![Span::styled(
         format!("  {}", fit_to_width(&age_label, DATE_WIDTH)),
         Style::default().fg(age_color),
@@ -2701,10 +2845,14 @@ fn owner_shape(pr: &crate::types::PullRequest, is_muted: bool) -> (&'static str,
         return (super::icons::muted_marker(), crate::ui::theme::dark_gray());
     }
 
-    (
-        super::icons::pr_state_marker(pr.draft, pr.auto_merge_enabled),
-        owner_color(pr),
-    )
+    match pr.state {
+        crate::types::PrState::Merged => (super::icons::pr_merged_marker(), pr.state.color()),
+        crate::types::PrState::Closed => (super::icons::pr_closed_marker(), pr.state.color()),
+        crate::types::PrState::Open => (
+            super::icons::pr_state_marker(pr.draft, pr.auto_merge_enabled),
+            owner_color(pr),
+        ),
+    }
 }
 
 fn owner_color(pr: &crate::types::PullRequest) -> Color {
@@ -2849,6 +2997,50 @@ mod tests {
             pr.state = state;
             assert_eq!(row_pr_badges(&pr), vec![(label.to_string(), color)]);
         }
+    }
+
+    #[test]
+    fn merged_and_closed_prs_use_state_icons_and_hide_conflict_marker() {
+        let mut merged = make_pr();
+        merged.state = crate::types::PrState::Merged;
+        merged.auto_merge_enabled = false;
+        merged.draft = false;
+        merged.conflicting = true;
+
+        let (_, merged_color) = owner_shape(&merged, false);
+        assert_eq!(merged_color, crate::ui::theme::magenta());
+
+        let merged_lines = build_pr_list_lines(
+            &merged,
+            ListRowContext {
+                always_show_labels: &[],
+                selected: false,
+                marked: false,
+                is_muted: false,
+                show_repo: false,
+                local_mode: false,
+                author_color: crate::ui::theme::cyan(),
+                user_colors: None,
+                columns: PrListColumns::default(),
+            },
+        );
+        let merged_text: String = merged_lines[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            !merged_text.contains(super::super::icons::conflict_marker().trim()),
+            "merged PR must not show conflict marker: {merged_text}"
+        );
+
+        let mut closed_draft = make_pr();
+        closed_draft.state = crate::types::PrState::Closed;
+        closed_draft.draft = true;
+        closed_draft.conflicting = true;
+
+        let (_, closed_color) = owner_shape(&closed_draft, false);
+        assert_eq!(closed_color, crate::ui::theme::red());
     }
 
     #[test]
@@ -3344,6 +3536,49 @@ mod tests {
         assert_eq!(format_creation_age("invalid", now), "invalid");
     }
 
+    #[test]
+    fn pr_history_row_age_tracks_sort_key_and_mutes_closed_prs() {
+        let now = time::OffsetDateTime::parse(
+            "2026-12-13T12:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        let mut pr = make_pr();
+        pr.state = crate::types::PrState::Closed;
+        pr.created_at = "2026-10-07T12:00:00Z".to_string();
+        pr.updated_at = "2026-12-12T12:00:00Z".to_string();
+
+        // History mode sorted by updated uses closed_at when present on closed/merged PRs
+        // so post-close bot events don't masquerade as recent updates.
+        pr.closed_at = Some("2026-10-08T12:00:00Z".to_string());
+        assert_eq!(
+            row_age_label_and_color(&pr, true, crate::types::SortKey::Updated, now),
+            ("66d ago".to_string(), crate::ui::theme::dark_gray())
+        );
+        // Without closed_at, history mode falls back to updated_at.
+        pr.closed_at = None;
+        assert_eq!(
+            row_age_label_and_color(&pr, true, crate::types::SortKey::Updated, now),
+            ("1d ago".to_string(), crate::ui::theme::dark_gray())
+        );
+        // History mode sorted by created shows created_at and muted color for closed PRs.
+        assert_eq!(
+            row_age_label_and_color(&pr, true, crate::types::SortKey::Created, now),
+            ("67d ago".to_string(), crate::ui::theme::dark_gray())
+        );
+        // Open PRs in history mode keep age severity coloring.
+        pr.state = crate::types::PrState::Open;
+        assert_eq!(
+            row_age_label_and_color(&pr, true, crate::types::SortKey::Created, now),
+            ("67d ago".to_string(), crate::ui::theme::red())
+        );
+        // Non-history mode continues to show creation age regardless of sort key.
+        assert_eq!(
+            row_age_label_and_color(&pr, false, crate::types::SortKey::Updated, now),
+            ("67d ago".to_string(), crate::ui::theme::red())
+        );
+    }
+
     fn make_pr() -> PullRequest {
         PullRequest {
             owner: "example-org".to_string(),
@@ -3357,6 +3592,7 @@ mod tests {
             state: crate::types::PrState::Open,
             created_at: "2026-03-07T09:00:00Z".to_string(),
             updated_at: "2026-03-07T10:14:00Z".to_string(),
+            closed_at: None,
             checks_state: ChecksState::Failure,
             status_hydrated: true,
             details_hydrated: false,

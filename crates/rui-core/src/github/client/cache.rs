@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // Bump on any PullRequest serde-shape change, even when serde(default) would
 // read the old cache: defaulted fields can misclassify silently (e.g. a team
 // read back as a user gets re-requested through the wrong REST field).
-const PR_CACHE_SCHEMA: u32 = 8;
+const PR_CACHE_SCHEMA: u32 = 9;
 const PR_CACHE_MAX_AGE_SECS: u64 = 6 * 60 * 60;
 static PR_CACHE_WRITE_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -21,6 +21,17 @@ struct PrCacheEnvelope {
     scope: PrListScope,
     #[serde(default)]
     local_mutations: Vec<PrMutation>,
+}
+
+#[derive(Serialize)]
+struct PrCacheEnvelopeRef<'a> {
+    schema: u32,
+    owner: &'a str,
+    repo: &'a str,
+    fetched_at: u64,
+    prs: &'a [PullRequest],
+    scope: PrListScope,
+    local_mutations: &'a [PrMutation],
 }
 
 pub struct PrCache {
@@ -45,14 +56,14 @@ pub fn save_pr_cache(
     let Some(dir) = pr_cache_path(owner, repo) else {
         return;
     };
-    let envelope = PrCacheEnvelope {
+    let envelope = PrCacheEnvelopeRef {
         schema: PR_CACHE_SCHEMA,
-        owner: owner.to_string(),
-        repo: repo.to_string(),
+        owner,
+        repo,
         fetched_at,
-        prs: prs.to_vec(),
+        prs,
         scope,
-        local_mutations: local_mutations.to_vec(),
+        local_mutations,
     };
     write_pr_cache(&dir, "pr_list.json", &envelope);
 }
@@ -62,20 +73,26 @@ pub(super) fn save_pr_history(
     repo: &str,
     username: &str,
     result: &super::PrListFetch,
+    durable: bool,
 ) {
     let Some(dir) = pr_cache_path(owner, repo) else {
         return;
     };
-    let envelope = PrCacheEnvelope {
+    let envelope = PrCacheEnvelopeRef {
         schema: PR_CACHE_SCHEMA,
-        owner: owner.to_string(),
-        repo: repo.to_string(),
+        owner,
+        repo,
         fetched_at: result.fetched_at,
-        prs: result.prs.clone(),
+        prs: &result.prs,
         scope: PrListScope::Mine,
-        local_mutations: Vec::new(),
+        local_mutations: &[],
     };
-    write_pr_cache(&dir, &format!("pr_history_{username}.json"), &envelope);
+    write_pr_cache_with_sync(
+        &dir,
+        &format!("pr_history_{username}.json"),
+        &envelope,
+        durable,
+    );
 }
 
 pub(super) fn load_pr_history(owner: &str, repo: &str, username: &str) -> Option<PrCache> {
@@ -86,6 +103,15 @@ pub(super) fn load_pr_history(owner: &str, repo: &str, username: &str) -> Option
 }
 
 fn write_pr_cache(dir: &std::path::Path, filename: &str, value: &impl Serialize) {
+    write_pr_cache_with_sync(dir, filename, value, true);
+}
+
+fn write_pr_cache_with_sync(
+    dir: &std::path::Path,
+    filename: &str,
+    value: &impl Serialize,
+    durable: bool,
+) {
     let _ = std::fs::create_dir_all(dir);
     let path = dir.join(filename);
     let Ok(json) = serde_json::to_vec(value) else {
@@ -97,10 +123,10 @@ fn write_pr_cache(dir: &std::path::Path, filename: &str, value: &impl Serialize)
         return;
     };
     if file.write_all(&json).is_ok()
-        && file.sync_all().is_ok()
+        && (!durable || file.sync_all().is_ok())
         && std::fs::rename(&temp_path, path).is_ok()
     {
-        if let Ok(dir) = std::fs::File::open(dir) {
+        if durable && let Ok(dir) = std::fs::File::open(dir) {
             let _ = dir.sync_all();
         }
     } else {

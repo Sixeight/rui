@@ -164,6 +164,8 @@ pub struct PullRequest {
     pub is_assignee: bool,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub closed_at: Option<String>,
     pub checks_state: ChecksState,
     #[serde(default)]
     pub status_hydrated: bool,
@@ -231,6 +233,22 @@ pub struct PullRequest {
 }
 
 impl PullRequest {
+    /// Timestamp used for `updated` sorting and history age display.
+    ///
+    /// Closed and merged PRs prefer `closed_at` so post-close housekeeping
+    /// (e.g. `head_ref_deleted` by a cleanup bot) does not bump long-closed
+    /// PRs back to the top.
+    pub fn effective_updated_at(&self) -> &str {
+        match self.state {
+            PrState::Open => self.updated_at.as_str(),
+            PrState::Closed | PrState::Merged => self
+                .closed_at
+                .as_deref()
+                .filter(|ts| !ts.is_empty())
+                .unwrap_or(self.updated_at.as_str()),
+        }
+    }
+
     pub fn preserve_details_from(&mut self, cached: &Self) {
         if self.reactions.is_empty() {
             self.reactions.clone_from(&cached.reactions);
@@ -268,6 +286,7 @@ impl PullRequest {
             state: crate::types::PrState::Open,
             created_at: String::new(),
             updated_at: String::new(),
+            closed_at: None,
             checks_state: ChecksState::Unknown,
             status_hydrated: false,
             details_hydrated: false,

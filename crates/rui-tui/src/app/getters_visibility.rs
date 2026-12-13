@@ -2,6 +2,21 @@ use super::search_query::ParsedSearch;
 use super::*;
 use std::hash::{Hash, Hasher};
 
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
+
 fn inbox_attention_rank(pr: &crate::types::PullRequest) -> u8 {
     let author = pr
         .primary_attention()
@@ -118,6 +133,9 @@ impl App {
                 .collect();
             let authors_lower: Vec<String> = authors.iter().map(|a| a.to_lowercase()).collect();
 
+            let free_is_digits = !free.is_empty() && free.bytes().all(|b| b.is_ascii_digit());
+            let free_has_slash = free.contains('/');
+
             self.pull_requests
                 .iter()
                 .enumerate()
@@ -126,15 +144,16 @@ impl App {
                         let matched = group.iter().any(|lbl_lower| {
                             pr.labels
                                 .iter()
-                                .any(|l| l.name.to_lowercase().contains(lbl_lower))
+                                .any(|l| contains_ignore_case(&l.name, lbl_lower))
                         });
                         if !matched {
                             return false;
                         }
                     }
                     if !authors_lower.is_empty() {
-                        let author_lower = pr.author.to_lowercase();
-                        let matched = authors_lower.iter().any(|a| author_lower.contains(a));
+                        let matched = authors_lower
+                            .iter()
+                            .any(|a| contains_ignore_case(&pr.author, a));
                         if !matched {
                             return false;
                         }
@@ -144,15 +163,20 @@ impl App {
                             && self
                                 .pr_groups
                                 .group_of(pr.number)
-                                .is_some_and(|name| name.to_lowercase().contains(&free)))
-                            || pr.title.to_lowercase().contains(&free)
-                            || pr.full_repo().to_lowercase().contains(&free)
-                            || pr.author.to_lowercase().contains(&free)
-                            || pr.number.to_string().contains(&free)
+                                .is_some_and(|name| contains_ignore_case(name, &free)))
+                            || contains_ignore_case(&pr.title, &free)
+                            || if free_has_slash {
+                                contains_ignore_case(&pr.full_repo(), &free)
+                            } else {
+                                contains_ignore_case(&pr.owner, &free)
+                                    || contains_ignore_case(&pr.repo, &free)
+                            }
+                            || contains_ignore_case(&pr.author, &free)
+                            || (free_is_digits && pr.number.to_string().contains(&free))
                             || pr
                                 .labels
                                 .iter()
-                                .any(|l| l.name.to_lowercase().contains(&free))
+                                .any(|l| contains_ignore_case(&l.name, &free))
                     } else {
                         true
                     }
@@ -213,21 +237,44 @@ impl App {
         let key = self.sort_key;
         let desc = self.sort_dir == SortDir::Desc;
         indices.sort_by(|&a, &b| {
-            let ord = match key {
-                SortKey::Attention => {
-                    inbox_attention_rank(&prs[a]).cmp(&inbox_attention_rank(&prs[b]))
-                }
-                SortKey::Updated => prs[a].updated_at.cmp(&prs[b].updated_at),
-                SortKey::Created => prs[a].created_at.cmp(&prs[b].created_at),
+            let primary = match key {
+                SortKey::Attention => inbox_attention_rank(&prs[a])
+                    .cmp(&inbox_attention_rank(&prs[b]))
+                    .then_with(|| {
+                        prs[a]
+                            .effective_updated_at()
+                            .cmp(prs[b].effective_updated_at())
+                    })
+                    .then_with(|| prs[a].created_at.cmp(&prs[b].created_at)),
+                SortKey::Updated => prs[a]
+                    .effective_updated_at()
+                    .cmp(prs[b].effective_updated_at())
+                    .then_with(|| prs[a].created_at.cmp(&prs[b].created_at)),
+                SortKey::Created => prs[a].created_at.cmp(&prs[b].created_at).then_with(|| {
+                    prs[a]
+                        .effective_updated_at()
+                        .cmp(prs[b].effective_updated_at())
+                }),
                 SortKey::Author => prs[a]
                     .author
                     .to_lowercase()
                     .cmp(&prs[b].author.to_lowercase()),
             };
-            if desc { ord.reverse() } else { ord }
+            let ord = if desc { primary.reverse() } else { primary };
+            let ord = if key == SortKey::Author {
+                ord.then_with(|| {
+                    prs[b]
+                        .effective_updated_at()
+                        .cmp(prs[a].effective_updated_at())
+                })
+                .then_with(|| prs[b].created_at.cmp(&prs[a].created_at))
+            } else {
+                ord
+            };
+            ord.then_with(|| prs[a].number.cmp(&prs[b].number))
         });
         if self.show_pr_history {
-            return (group_stacked_prs(indices, prs), Vec::new());
+            return (indices, Vec::new());
         }
         let mut sections: Vec<Vec<usize>> = Vec::new();
         for index in indices {
@@ -560,6 +607,7 @@ mod tests {
             state: crate::types::PrState::Open,
             created_at: "2024-01-01T00:00:00Z".to_string(),
             updated_at: "2024-01-01T00:00:00Z".to_string(),
+            closed_at: None,
             checks_state: ChecksState::Unknown,
             status_hydrated: false,
             details_hydrated: false,
@@ -951,6 +999,142 @@ mod tests {
         app.sort_dir = SortDir::Asc;
 
         assert_eq!(app.compute_visible_prs(), vec![0, 1]);
+    }
+
+    #[test]
+    fn pr_history_updated_sort_does_not_reorder_by_stack() {
+        let mut app = test_app();
+        let mut parent = make_pr(1, ReviewState::Mine);
+        parent.state = crate::types::PrState::Merged;
+        parent.head_ref_name = "stack/parent".to_string();
+        parent.stack_number = Some(10);
+        parent.stack_position = Some(1);
+        parent.updated_at = "2026-12-01T00:00:00Z".to_string();
+
+        let mut child = make_pr(2, ReviewState::Mine);
+        child.state = crate::types::PrState::Merged;
+        child.head_ref_name = "stack/child".to_string();
+        child.base_ref_name = "stack/parent".to_string();
+        child.stack_number = Some(10);
+        child.stack_position = Some(2);
+        child.updated_at = "2026-12-03T00:00:00Z".to_string();
+
+        let mut unrelated = make_pr(3, ReviewState::Mine);
+        unrelated.state = crate::types::PrState::Merged;
+        unrelated.head_ref_name = "unrelated".to_string();
+        unrelated.updated_at = "2026-12-02T00:00:00Z".to_string();
+
+        app.pull_requests = vec![parent, child, unrelated];
+        app.show_pr_history = true;
+        app.sort_key = SortKey::Updated;
+        app.sort_dir = SortDir::Desc;
+
+        assert_eq!(app.compute_visible_prs(), vec![1, 2, 0]);
+
+        // Also ensure an updated parent does not pull an older child above newer PRs.
+        app.pull_requests[0].updated_at = "2026-12-04T00:00:00Z".to_string();
+        app.pull_requests[1].updated_at = "2026-12-01T00:00:00Z".to_string();
+        assert_eq!(app.compute_visible_prs(), vec![0, 2, 1]);
+
+        app.sort_dir = SortDir::Asc;
+        assert_eq!(app.compute_visible_prs(), vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn pr_list_sort_uses_deterministic_tie_breakers() {
+        let mut app = test_app();
+        let mut first = make_pr(10, ReviewState::Mine);
+        first.state = crate::types::PrState::Merged;
+        first.created_at = "2026-12-01T00:00:00Z".to_string();
+        first.updated_at = "2026-12-05T00:00:00Z".to_string();
+
+        let mut second = make_pr(20, ReviewState::Mine);
+        second.state = crate::types::PrState::Merged;
+        second.created_at = "2026-12-02T00:00:00Z".to_string();
+        second.updated_at = "2026-12-05T00:00:00Z".to_string();
+
+        let mut third = make_pr(30, ReviewState::Mine);
+        third.state = crate::types::PrState::Merged;
+        third.created_at = "2026-12-02T00:00:00Z".to_string();
+        third.updated_at = "2026-12-05T00:00:00Z".to_string();
+
+        // Regardless of input order, ties break by created_at (in sort direction) then PR number.
+        app.pull_requests = vec![first.clone(), second.clone(), third.clone()];
+        app.show_pr_history = true;
+        app.sort_key = SortKey::Updated;
+        app.sort_dir = SortDir::Desc;
+        let desc_numbers: Vec<u64> = app
+            .compute_visible_prs()
+            .into_iter()
+            .map(|i| app.pull_requests[i].number)
+            .collect();
+        assert_eq!(desc_numbers, vec![20, 30, 10]);
+
+        app.pull_requests = vec![third, first, second];
+        let desc_numbers_reordered: Vec<u64> = app
+            .compute_visible_prs()
+            .into_iter()
+            .map(|i| app.pull_requests[i].number)
+            .collect();
+        assert_eq!(desc_numbers_reordered, vec![20, 30, 10]);
+
+        // Author sort with identical authors falls back to updated_at desc then number desc.
+        app.pull_requests[0].updated_at = "2026-12-01T00:00:00Z".to_string(); // #30
+        app.pull_requests[1].updated_at = "2026-12-03T00:00:00Z".to_string(); // #10
+        app.pull_requests[2].updated_at = "2026-12-02T00:00:00Z".to_string(); // #20
+        app.sort_key = SortKey::Author;
+        app.sort_dir = SortDir::Asc;
+        let author_numbers: Vec<u64> = app
+            .compute_visible_prs()
+            .into_iter()
+            .map(|i| app.pull_requests[i].number)
+            .collect();
+        assert_eq!(author_numbers, vec![10, 20, 30]);
+
+        // Attention sort with identical rank falls back to updated_at then number.
+        app.sort_key = SortKey::Attention;
+        app.sort_dir = SortDir::Desc;
+        let attention_numbers: Vec<u64> = app
+            .compute_visible_prs()
+            .into_iter()
+            .map(|i| app.pull_requests[i].number)
+            .collect();
+        assert_eq!(attention_numbers, vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn pr_history_updated_sort_uses_closed_at_for_closed_and_merged_prs() {
+        let mut app = test_app();
+        // Long-closed PR whose updatedAt was bumped later by e.g. head_ref_deleted.
+        let mut old_closed = make_pr(36601, ReviewState::Mine);
+        old_closed.state = crate::types::PrState::Closed;
+        old_closed.created_at = "2026-10-07T10:49:13Z".to_string();
+        old_closed.closed_at = Some("2026-10-07T12:25:33Z".to_string());
+        old_closed.updated_at = "2026-12-12T01:22:17Z".to_string();
+
+        let mut recent_merged = make_pr(42015, ReviewState::Mine);
+        recent_merged.state = crate::types::PrState::Merged;
+        recent_merged.created_at = "2026-12-04T08:47:12Z".to_string();
+        recent_merged.closed_at = Some("2026-12-11T14:07:27Z".to_string());
+        recent_merged.updated_at = "2026-12-11T14:07:31Z".to_string();
+
+        let mut active_open = make_pr(41000, ReviewState::Mine);
+        active_open.state = crate::types::PrState::Open;
+        active_open.created_at = "2026-11-01T00:00:00Z".to_string();
+        active_open.closed_at = None;
+        active_open.updated_at = "2026-12-12T00:00:00Z".to_string();
+
+        app.pull_requests = vec![old_closed, recent_merged, active_open];
+        app.show_pr_history = true;
+        app.sort_key = SortKey::Updated;
+        app.sort_dir = SortDir::Desc;
+
+        let numbers: Vec<u64> = app
+            .compute_visible_prs()
+            .into_iter()
+            .map(|i| app.pull_requests[i].number)
+            .collect();
+        assert_eq!(numbers, vec![41000, 42015, 36601]);
     }
 
     #[test]

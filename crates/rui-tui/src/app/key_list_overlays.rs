@@ -79,6 +79,57 @@ impl App {
                     self.ci_filter = CiFilter::all();
                     self.draft_filter = DraftFilter::All;
                     self.attention_filter = AttentionFilter::All;
+                    if let Some((prs, fetched_at)) = self.stashed_history_pr_list.take() {
+                        if self.pr_list_scope != crate::types::PrListScope::Mine
+                            && !self.pull_requests.is_empty()
+                        {
+                            self.stashed_open_pr_list = Some((
+                                self.pr_list_scope,
+                                std::mem::replace(&mut self.pull_requests, prs),
+                                self.pr_list_fetched_at,
+                            ));
+                        } else {
+                            self.pull_requests = prs;
+                        }
+                        self.pr_list_scope = crate::types::PrListScope::Mine;
+                        self.pr_list_fetched_at = fetched_at;
+                        self.marked_prs.clear();
+                        self.pr_version = self.pr_version.wrapping_add(1);
+                    } else if self.pr_list_scope != crate::types::PrListScope::Mine
+                        && !self.pull_requests.is_empty()
+                    {
+                        self.stashed_open_pr_list = Some((
+                            self.pr_list_scope,
+                            self.pull_requests.clone(),
+                            self.pr_list_fetched_at,
+                        ));
+                    }
+                } else {
+                    if let Some((scope, prs, fetched_at)) = self.stashed_open_pr_list.take() {
+                        if self.pr_list_scope == crate::types::PrListScope::Mine
+                            && !self.pull_requests.is_empty()
+                        {
+                            self.stashed_history_pr_list = Some((
+                                std::mem::replace(&mut self.pull_requests, prs),
+                                self.pr_list_fetched_at,
+                            ));
+                        } else {
+                            self.pull_requests = prs;
+                        }
+                        self.pr_list_scope = scope;
+                        self.pr_list_fetched_at = fetched_at;
+                        self.marked_prs.clear();
+                        self.pr_version = self.pr_version.wrapping_add(1);
+                    } else if self.pr_list_scope == crate::types::PrListScope::Mine
+                        && !self.pull_requests.is_empty()
+                    {
+                        self.stashed_history_pr_list = Some((
+                            std::mem::take(&mut self.pull_requests),
+                            self.pr_list_fetched_at,
+                        ));
+                        self.marked_prs.clear();
+                        self.pr_version = self.pr_version.wrapping_add(1);
+                    }
                 }
                 self.clamp_selection();
                 self.pending_action = Some(PendingAction::RefreshPrList);
@@ -350,6 +401,58 @@ mod tests {
             app.pending_action,
             Some(PendingAction::RefreshPrList)
         ));
+    }
+
+    #[test]
+    fn pr_history_toggle_swaps_stashed_lists_immediately() {
+        let mut app = App::new_test(LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".to_string(),
+            repo: "repo".to_string(),
+        });
+        let mut open_pr = PullRequest::for_test("owner", "repo", 10);
+        open_pr.is_author = false;
+        let mut merged_pr = PullRequest::for_test("owner", "repo", 20);
+        merged_pr.state = crate::types::PrState::Merged;
+        merged_pr.is_author = true;
+
+        app.pr_list_scope = PrListScope::Involved;
+        app.pull_requests = vec![open_pr.clone()];
+
+        // First toggle into history stashes the open list.
+        app.pending_prefix = Some(PendingPrefix::Filter);
+        app.handle_list_pending_f_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+        assert!(app.show_pr_history);
+
+        // Simulate receiving the history list.
+        app.pr_list_scope = PrListScope::Mine;
+        app.pull_requests = vec![merged_pr.clone()];
+
+        // Toggling back restores the open list immediately without waiting for refresh.
+        app.pending_prefix = Some(PendingPrefix::Filter);
+        app.handle_list_pending_f_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+        assert!(!app.show_pr_history);
+        assert_eq!(app.pr_list_scope, PrListScope::Involved);
+        assert_eq!(
+            app.pull_requests
+                .iter()
+                .map(|pr| pr.number)
+                .collect::<Vec<_>>(),
+            vec![10]
+        );
+
+        // Toggling into history again restores the stashed history list immediately.
+        app.pending_prefix = Some(PendingPrefix::Filter);
+        app.handle_list_pending_f_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+        assert!(app.show_pr_history);
+        assert_eq!(app.pr_list_scope, PrListScope::Mine);
+        assert_eq!(
+            app.pull_requests
+                .iter()
+                .map(|pr| pr.number)
+                .collect::<Vec<_>>(),
+            vec![20]
+        );
     }
 
     #[test]

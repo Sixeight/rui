@@ -1028,6 +1028,8 @@ pub struct App {
     pr_list_fetched_at: u64,
     pr_list_scope: PrListScope,
     show_pr_history: bool,
+    stashed_open_pr_list: Option<(PrListScope, Vec<PullRequest>, u64)>,
+    stashed_history_pr_list: Option<(Vec<PullRequest>, u64)>,
     pr_status_generation: usize,
     pr_mutation_revision: usize,
     local_pr_mutations: Vec<crate::types::PrMutation>,

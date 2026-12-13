@@ -103,7 +103,7 @@ impl App {
         true
     }
     pub(super) fn save_current_pr_cache(&self) {
-        if !self.local_mode {
+        if !self.local_mode && self.pr_list_scope != crate::types::PrListScope::Mine {
             github::client::save_pr_cache(
                 &self.local_repo.owner,
                 &self.local_repo.repo,
@@ -566,7 +566,9 @@ impl App {
         self.pr_version += 1;
         let mut inbox_changed = false;
         for pr in &self.pull_requests {
-            inbox_changed |= self.inbox_store.observe(pr);
+            if pr.state == crate::types::PrState::Open {
+                inbox_changed |= self.inbox_store.observe(pr);
+            }
         }
         self.marked_prs = self
             .pull_requests
@@ -899,6 +901,7 @@ mod tests {
             state: crate::types::PrState::Open,
             created_at: String::new(),
             updated_at: String::new(),
+            closed_at: None,
             checks_state: crate::types::ChecksState::Unknown,
             status_hydrated: false,
             details_hydrated: false,
@@ -961,6 +964,35 @@ mod tests {
         assert!(app.bg_refreshing);
         assert_eq!(app.pr_list_fetched_at, 123);
         assert_eq!(app.local_pr_mutations.len(), 1);
+    }
+
+    #[test]
+    fn pr_history_refresh_only_observes_open_prs_in_inbox() {
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: "/tmp/repo".into(),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.local_mode = false;
+        app.show_pr_history = true;
+        app.pr_list_scope = crate::types::PrListScope::Mine;
+
+        let mut open = local_pr();
+        open.number = 1;
+        open.state = crate::types::PrState::Open;
+        let mut merged = local_pr();
+        merged.number = 2;
+        merged.state = crate::types::PrState::Merged;
+        let mut closed = local_pr();
+        closed.number = 3;
+        closed.state = crate::types::PrState::Closed;
+
+        app.apply_pr_list_refresh_result(vec![open.clone(), merged.clone(), closed.clone()], false);
+
+        // Open PR was already observed (second observe returns false); merged/closed were skipped.
+        assert!(!app.inbox_store.observe(&open));
+        assert!(app.inbox_store.observe(&merged));
+        assert!(app.inbox_store.observe(&closed));
     }
 
     #[tokio::test]

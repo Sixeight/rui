@@ -88,6 +88,12 @@ pub(super) fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
 
 static CACHED_USERNAME: OnceLock<Arc<str>> = OnceLock::new();
 
+pub(super) fn cache_username(username: &str) {
+    if !username.is_empty() {
+        let _ = CACHED_USERNAME.set(Arc::from(username));
+    }
+}
+
 pub fn get_username() -> Result<Arc<str>> {
     if let Some(username) = CACHED_USERNAME.get() {
         return Ok(Arc::clone(username));

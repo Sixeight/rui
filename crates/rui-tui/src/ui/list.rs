@@ -249,15 +249,6 @@ fn compact_action_mark(pr: &crate::types::PullRequest, is_muted: bool) -> Span<'
     }
 }
 
-/// Scope and subject only: the commit type and the number cost columns a phone
-/// cannot spare.
-fn compact_title_width(title: &str) -> usize {
-    match parse_conventional_title(title) {
-        Some(parsed) => parsed.scope.map_or(0, |scope| scope.width() + 1) + parsed.subject.width(),
-        None => title.width(),
-    }
-}
-
 /// Scope and subject cut to `width` columns with an ellipsis and right-padded
 /// to it, so the suffix columns line up across rows.
 fn compact_title_spans(
@@ -311,6 +302,47 @@ fn pr_list_columns(
     )
 }
 
+fn decimal_digits(mut n: u64) -> usize {
+    let mut digits = 1;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+fn assignee_group_width(pr: &crate::types::PullRequest) -> usize {
+    if pr.assignees.is_empty() || pr.assignees.iter().all(|a| a == &pr.author) {
+        return 0;
+    }
+    spans_width(&assignee_group(pr, None))
+}
+
+fn review_group_width(pr: &crate::types::PullRequest, local_mode: bool) -> usize {
+    if local_mode {
+        return 0;
+    }
+    if pr.review_decision.is_none()
+        && pr.reviewers.is_empty()
+        && pr.required_approving_review_count == 0
+        && !pr.requires_code_owner_reviews
+    {
+        return 2 + "—".width();
+    }
+    spans_width(&review_group(pr, local_mode))
+}
+
+fn comments_group_width(pr: &crate::types::PullRequest) -> usize {
+    if pr.state == crate::types::PrState::Open
+        && pr.is_author
+        && pr.unresolved_review_thread_count > 0
+    {
+        spans_width(&comments_group(pr))
+    } else {
+        0
+    }
+}
+
 fn pr_list_columns_with_priority(
     visible: &[usize],
     pull_requests: &[crate::types::PullRequest],
@@ -321,38 +353,61 @@ fn pr_list_columns_with_priority(
 ) -> PrListColumns {
     use unicode_width::UnicodeWidthStr;
 
-    let prs = || visible.iter().filter_map(|&index| pull_requests.get(index));
-    let max_of = |f: &dyn Fn(&crate::types::PullRequest) -> usize| prs().map(f).max().unwrap_or(0);
+    let mut repo = 0usize;
+    let mut number_digits = 0usize;
+    let mut author = 0usize;
+    let mut commit_type = 0usize;
+    let mut scope = 0usize;
+    let mut title_subject_max = 0usize;
+    let mut compact_title_max = 0usize;
+    let mut branch = 0usize;
+    let mut assignees = 0usize;
+    let mut review = 0usize;
+    let mut comments = 0usize;
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    let mut labels = 0usize;
 
-    let repo = if show_repo {
-        max_of(&|pr| pr.full_repo().width())
-    } else {
-        0
-    };
-    let number_digits = max_of(&|pr| pr.number.to_string().len());
+    for pr in visible.iter().filter_map(|&index| pull_requests.get(index)) {
+        if show_repo {
+            repo = repo.max(pr.owner.width() + 1 + pr.repo.width());
+        }
+        number_digits = number_digits.max(decimal_digits(pr.number));
+        author = author.max(pr.author.width());
+        if let Some(parsed) = parse_conventional_title(&pr.title) {
+            commit_type = commit_type.max(commit_type_text(&parsed).width());
+            let scope_width = parsed.scope.map_or(0, |s| s.width());
+            if scope_width > 0 {
+                scope = scope.max(scope_width);
+            }
+            let subject_width = parsed.subject.width();
+            title_subject_max = title_subject_max.max(subject_width);
+            compact_title_max = compact_title_max
+                .max(if scope_width > 0 { scope_width + 1 } else { 0 } + subject_width);
+        } else {
+            let title_width = pr.title.width();
+            title_subject_max = title_subject_max.max(title_width);
+            compact_title_max = compact_title_max.max(title_width);
+        }
+        branch = branch.max(pr.head_ref_name.width());
+        assignees = assignees.max(assignee_group_width(pr));
+        review = review.max(review_group_width(pr, local_mode));
+        comments = comments.max(comments_group_width(pr));
+        if has_diffstat(pr) {
+            additions = additions.max(3 + decimal_digits(pr.additions));
+            deletions = deletions.max(2 + decimal_digits(pr.deletions));
+        }
+        if !pr.labels.is_empty() {
+            labels = labels.max(spans_width(&build_pr_label_spans_with_priority(
+                pr,
+                always_show_labels,
+            )));
+        }
+    }
+
     let number = number_digits.max(5);
-    let author = max_of(&|pr| pr.author.width());
-    let commit_type = max_of(&|pr| {
-        parse_conventional_title(&pr.title)
-            .map(|parsed| commit_type_text(&parsed).width())
-            .unwrap_or(0)
-    })
-    .min(COMMIT_TYPE_COLUMN_MAX);
-    let scope = max_of(&|pr| {
-        parse_conventional_title(&pr.title)
-            .and_then(|parsed| parsed.scope)
-            .map(|scope| scope.width())
-            .unwrap_or(0)
-    });
-    let branch = max_of(&|pr| pr.head_ref_name.width()).min(BRANCH_COLUMN_MAX);
-
-    let assignees = max_of(&|pr| spans_width(&assignee_group(pr, None)));
-    let review = max_of(&|pr| spans_width(&review_group(pr, local_mode)));
-    let comments = max_of(&|pr| spans_width(&comments_group(pr)));
-    let additions = max_of(&|pr| spans_width(&additions_group(pr)));
-    let deletions = max_of(&|pr| spans_width(&deletions_group(pr)));
-    let labels =
-        max_of(&|pr| spans_width(&build_pr_label_spans_with_priority(pr, always_show_labels)));
+    let commit_type = commit_type.min(COMMIT_TYPE_COLUMN_MAX);
+    let branch = branch.min(BRANCH_COLUMN_MAX);
 
     // Fixed prefix: mark, selection, stack connector, checks/conflict, gap, state.
     let prefix = 11
@@ -413,7 +468,7 @@ fn pr_list_columns_with_priority(
             number: 0,
             commit_type: 0,
             scope: 0,
-            title: max_of(&|pr| compact_title_width(&pr.title)).min(title_budget),
+            title: compact_title_max.min(title_budget),
             branch,
             author,
             assignees,
@@ -427,7 +482,7 @@ fn pr_list_columns_with_priority(
         };
     }
     PrListColumns {
-        title: max_of(&|pr| title_subject(&pr.title).width()).min(available_title_width),
+        title: title_subject_max.min(available_title_width),
         ..wide
     }
 }
@@ -569,22 +624,28 @@ fn pr_list_visible_bounds(
     (first, last)
 }
 
-fn pr_list_max_row_width(
+#[allow(clippy::too_many_arguments)]
+fn pr_list_max_row_width_with_flat(
     columns: PrListColumns,
     row_badge_width: usize,
     agent_column_width: usize,
     show_repo: bool,
     list_rows: &[crate::app::pr_sections::PrListRow],
     items_width: usize,
+    flat_rows: bool,
 ) -> usize {
     let mut max_width = 0usize;
     let mut has_pr = false;
-    for row in list_rows {
-        match row {
-            crate::app::pr_sections::PrListRow::Pr(_) => has_pr = true,
-            crate::app::pr_sections::PrListRow::Group { name, count, .. } => {
-                let header_min = 4 + name.width() + 3 + count.to_string().len();
-                max_width = max_width.max(items_width.max(header_min));
+    if flat_rows {
+        has_pr = !list_rows.is_empty();
+    } else {
+        for row in list_rows {
+            match row {
+                crate::app::pr_sections::PrListRow::Pr(_) => has_pr = true,
+                crate::app::pr_sections::PrListRow::Group { name, count, .. } => {
+                    let header_min = 4 + name.width() + 3 + decimal_digits(*count as u64);
+                    max_width = max_width.max(items_width.max(header_min));
+                }
             }
         }
     }
@@ -635,6 +696,26 @@ fn pr_list_max_row_width(
         max_width = max_width.max(head + tail);
     }
     max_width
+}
+
+#[cfg(test)]
+fn pr_list_max_row_width(
+    columns: PrListColumns,
+    row_badge_width: usize,
+    agent_column_width: usize,
+    show_repo: bool,
+    list_rows: &[crate::app::pr_sections::PrListRow],
+    items_width: usize,
+) -> usize {
+    pr_list_max_row_width_with_flat(
+        columns,
+        row_badge_width,
+        agent_column_width,
+        show_repo,
+        list_rows,
+        items_width,
+        false,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1302,9 +1383,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
             } else {
                 (items_area, None)
             };
-            let show_agents = visible
-                .iter()
-                .any(|&index| app.background_agent_available(&app.pull_requests()[index]));
+            let show_agents = app.has_available_background_agents()
+                && visible
+                    .iter()
+                    .any(|&index| app.background_agent_available(&app.pull_requests()[index]));
             let agent_column_width = if show_agents {
                 super::BACKGROUND_AGENT_MARKER.width() + 1
             } else {
@@ -1317,21 +1399,27 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 common_repo.is_none(),
                 agent_column_width,
             );
-            let longest_row_width = pr_list_max_row_width(
+            let flat_rows = list_rows.len() == visible.len();
+            let longest_row_width = pr_list_max_row_width_with_flat(
                 columns,
                 row_badge_width,
                 agent_column_width,
                 common_repo.is_none(),
                 &list_rows,
                 items_area.width as usize,
+                flat_rows,
             );
             let max_h_scroll = longest_row_width.saturating_sub(items_area.width as usize);
             app.set_list_h_scroll_max(max_h_scroll);
             let h_scroll = app.list_h_scroll().min(max_h_scroll);
 
-            let selected_pos = list_rows
-                .iter()
-                .position(|row| app.pr_list_row_selected(row));
+            let selected_pos = if flat_rows && app.focused_pr_group().is_none() {
+                visible_pos_by_pr.get(&app.selected_index()).copied()
+            } else {
+                list_rows
+                    .iter()
+                    .position(|row| app.pr_list_row_selected(row))
+            };
             let mut list_state = app.pr_list_state();
             if selected_pos.is_none() {
                 *list_state.offset_mut() = 0;
@@ -1477,16 +1565,22 @@ pub fn draw(frame: &mut Frame, app: &App) {
                     info_area,
                 );
             }
-            let total_visual_rows: usize = list_rows
-                .iter()
-                .enumerate()
-                .map(|(pos, row)| pr_list_row_height(pos, row))
-                .sum();
-            let offset_visual_rows: usize = list_rows[..first_visible]
-                .iter()
-                .enumerate()
-                .map(|(pos, row)| pr_list_row_height(pos, row))
-                .sum();
+            let (total_visual_rows, offset_visual_rows) = if flat_rows {
+                (list_rows.len(), first_visible)
+            } else {
+                (
+                    list_rows
+                        .iter()
+                        .enumerate()
+                        .map(|(pos, row)| pr_list_row_height(pos, row))
+                        .sum(),
+                    list_rows[..first_visible]
+                        .iter()
+                        .enumerate()
+                        .map(|(pos, row)| pr_list_row_height(pos, row))
+                        .sum(),
+                )
+            };
             super::scrollbar::render_border_scrollbar(
                 frame,
                 list_area,

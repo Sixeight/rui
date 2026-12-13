@@ -74,6 +74,10 @@ impl App {
         }
     }
 
+    pub fn has_available_background_agents(&self) -> bool {
+        !self.local_mode && !self.available_background_agents.is_empty()
+    }
+
     pub fn background_agent_available(&self, pr: &PullRequest) -> bool {
         self.background_agent_identity_for_pr(pr).is_some()
     }

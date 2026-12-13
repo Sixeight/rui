@@ -402,6 +402,8 @@ impl App {
             pr_list_fetched_at: 0,
             pr_list_scope: crate::types::PrListScope::Involved,
             show_pr_history: false,
+            stashed_open_pr_list: None,
+            stashed_history_pr_list: None,
             pr_status_generation: 0,
             pr_mutation_revision: 0,
             local_pr_mutations: Vec::new(),

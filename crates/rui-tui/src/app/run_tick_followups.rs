@@ -590,8 +590,15 @@ impl App {
             return;
         }
 
-        let priority_indices =
-            checks_priority_indices(self.visible_prs().as_ref(), self.selected_index);
+        let visible = self.visible_prs();
+        if !visible.iter().any(|&index| {
+            self.pull_requests
+                .get(index)
+                .is_some_and(|pr| pr.state == crate::types::PrState::Open && pr.is_author)
+        }) {
+            return;
+        }
+        let priority_indices = checks_priority_indices(visible.as_ref(), self.selected_index);
         let (keys, cursor) = unresolved_refresh_batch_at(
             &self.pull_requests,
             &bg_tasks.unresolved_refreshed_at,

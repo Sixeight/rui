@@ -81,7 +81,7 @@ pub fn fetch_review_requests_with_cache(
                 on_page,
             )
         },
-        |result| super::cache::save_pr_history(owner, repo, &username, result),
+        |result, durable| super::cache::save_pr_history(owner, repo, &username, result, durable),
         |prs| {
             if let Some(sender) = &progress {
                 let _ = sender.send(prs.to_vec());
@@ -106,6 +106,7 @@ fn fetch_history_pages(
     let mut seen_cursors = std::collections::HashSet::new();
     loop {
         let page = fetch(cursor.as_deref())?;
+        super::cache_username(&page.viewer_login);
         let prs = page
             .nodes
             .iter()
@@ -335,6 +336,7 @@ fn fetch_searched_pr_list(
         .flatten()
         .find_map(|page| (!page.viewer_login.is_empty()).then_some(page.viewer_login.clone()))
         .context("Missing viewer login in involved PR list response")?;
+    super::cache_username(&username);
     let owner_type = page_groups
         .iter()
         .flatten()
@@ -1276,8 +1278,9 @@ fn involved_prs_query(
     updated_since: Option<u64>,
 ) -> String {
     // GraphQL charges for `first` × nested connections, not rows returned:
-    // these sizes keep each page at 1 point.
-    let page_size = if scope == PrListScope::Mine { 50 } else { 20 };
+    // `first: 100` for history costs 2 points/page (same 20 points total for 1,000 PRs)
+    // while halving serial network round-trips from 20 to 10.
+    let page_size = if scope == PrListScope::Mine { 100 } else { 20 };
     let fields = if scope == PrListScope::Mine {
         r#"number state title author { login }
             createdAt updatedAt closedAt isDraft
@@ -3527,7 +3530,7 @@ mod tests {
                     progress,
                 )
             },
-            |result| saved_checkpoint = Some((result.fetched_at, result.prs.len())),
+            |result, _| saved_checkpoint = Some((result.fetched_at, result.prs.len())),
             |prs| {
                 assert_eq!(prs.len(), 100);
                 assert!(
@@ -3754,7 +3757,7 @@ mod tests {
         assert!(!query.contains("changedFiles"));
         assert!(!query.contains("commits { totalCount }"));
         assert!(query.contains("stack { number size }"));
-        assert!(query.contains("first: 50, after: \"next-page\""));
+        assert!(query.contains("first: 100, after: \"next-page\""));
         assert!(
             pr_list_node_fields()
                 .lines()

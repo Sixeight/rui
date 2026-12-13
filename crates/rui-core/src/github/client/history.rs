@@ -6,43 +6,51 @@ pub(super) fn refresh_pr_history_pages(
     cache: Option<PrCache>,
     full_refresh: bool,
     fetch: impl FnOnce(Option<u64>, &mut dyn FnMut(&[crate::types::PullRequest])) -> Result<PrListFetch>,
-    mut save: impl FnMut(&PrListFetch),
+    mut save: impl FnMut(&PrListFetch, bool),
     mut progress: impl FnMut(&[crate::types::PullRequest]),
 ) -> Result<PrListFetch> {
     let checkpoint = cache.as_ref().map_or(0, |cache| cache.fetched_at);
-    let mut visible = cache
+    let mut visible_by_key: std::collections::HashMap<_, _> = cache
         .as_ref()
-        .map_or_else(Vec::new, |cache| cache.prs.clone());
-    if !visible.is_empty() {
-        progress(&visible);
+        .into_iter()
+        .flat_map(|cache| cache.prs.iter().cloned())
+        .map(|pr| ((pr.owner.clone(), pr.repo.clone(), pr.number), pr))
+        .collect();
+    if let Some(cache) = cache.as_ref()
+        && !cache.prs.is_empty()
+    {
+        progress(&cache.prs);
     }
     let mut complete = false;
     let result = refresh_pr_history(if full_refresh { None } else { cache }, |since| {
         let result = fetch(since, &mut |page| {
-            merge_pr_history(&mut visible, page);
-            save(&PrListFetch {
-                prs: visible.clone(),
-                fetched_at: checkpoint,
-                scope: crate::types::PrListScope::Mine,
-                rate_limit: None,
-            });
+            merge_pr_history_map(&mut visible_by_key, page);
+            let visible = sorted_pr_history_values(&visible_by_key);
             progress(&visible);
+            save(
+                &PrListFetch {
+                    prs: visible,
+                    fetched_at: checkpoint,
+                    scope: crate::types::PrListScope::Mine,
+                    rate_limit: None,
+                },
+                false,
+            );
         })?;
         // A truncated delta must be retried from the same checkpoint.
         complete = since.is_none() || result.prs.len() < 1_000;
         Ok(result)
     })?;
     if complete {
-        save(&result);
+        save(&result, true);
     }
     Ok(result)
 }
 
-fn merge_pr_history(prs: &mut Vec<crate::types::PullRequest>, page: &[crate::types::PullRequest]) {
-    let mut by_key: std::collections::HashMap<_, _> = std::mem::take(prs)
-        .into_iter()
-        .map(|pr| ((pr.owner.clone(), pr.repo.clone(), pr.number), pr))
-        .collect();
+fn merge_pr_history_map(
+    by_key: &mut std::collections::HashMap<(String, String, u64), crate::types::PullRequest>,
+    page: &[crate::types::PullRequest],
+) {
     for mut pr in page.iter().cloned() {
         let key = (pr.owner.clone(), pr.repo.clone(), pr.number);
         if let Some(cached) = by_key.get(&key) {
@@ -50,6 +58,26 @@ fn merge_pr_history(prs: &mut Vec<crate::types::PullRequest>, page: &[crate::typ
         }
         by_key.insert(key, pr);
     }
+}
+
+fn sorted_pr_history_values(
+    by_key: &std::collections::HashMap<(String, String, u64), crate::types::PullRequest>,
+) -> Vec<crate::types::PullRequest> {
+    let mut prs: Vec<_> = by_key.values().cloned().collect();
+    prs.sort_by(|a, b| {
+        b.effective_updated_at()
+            .cmp(a.effective_updated_at())
+            .then_with(|| b.number.cmp(&a.number))
+    });
+    prs
+}
+
+fn merge_pr_history(prs: &mut Vec<crate::types::PullRequest>, page: &[crate::types::PullRequest]) {
+    let mut by_key: std::collections::HashMap<_, _> = std::mem::take(prs)
+        .into_iter()
+        .map(|pr| ((pr.owner.clone(), pr.repo.clone(), pr.number), pr))
+        .collect();
+    merge_pr_history_map(&mut by_key, page);
     *prs = by_key.into_values().collect();
     prs.sort_by(|a, b| {
         b.effective_updated_at()
@@ -158,7 +186,7 @@ mod tests {
                 assert_eq!(saved.borrow().last().unwrap(), &(1_000, 2));
                 anyhow::bail!("second page failed")
             },
-            |result| {
+            |result, _| {
                 saved
                     .borrow_mut()
                     .push((result.fetched_at, result.prs.len()))
@@ -190,7 +218,7 @@ mod tests {
                 assert_eq!(*saved.borrow(), vec![0]);
                 Ok(fetched(vec![pr(1, "a")]))
             },
-            |result| saved.borrow_mut().push(result.fetched_at),
+            |result, _| saved.borrow_mut().push(result.fetched_at),
             |_| {},
         )
         .unwrap();
@@ -208,7 +236,7 @@ mod tests {
                 page(&result.prs);
                 Ok(result)
             },
-            |result| saved.borrow_mut().push(result.fetched_at),
+            |result, _| saved.borrow_mut().push(result.fetched_at),
             |_| {},
         )
         .unwrap();

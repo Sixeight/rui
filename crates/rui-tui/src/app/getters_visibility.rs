@@ -2,6 +2,21 @@ use super::search_query::ParsedSearch;
 use super::*;
 use std::hash::{Hash, Hasher};
 
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
+
 fn inbox_attention_rank(pr: &crate::types::PullRequest) -> u8 {
     let author = pr
         .primary_attention()
@@ -118,6 +133,9 @@ impl App {
                 .collect();
             let authors_lower: Vec<String> = authors.iter().map(|a| a.to_lowercase()).collect();
 
+            let free_is_digits = !free.is_empty() && free.bytes().all(|b| b.is_ascii_digit());
+            let free_has_slash = free.contains('/');
+
             self.pull_requests
                 .iter()
                 .enumerate()
@@ -126,15 +144,16 @@ impl App {
                         let matched = group.iter().any(|lbl_lower| {
                             pr.labels
                                 .iter()
-                                .any(|l| l.name.to_lowercase().contains(lbl_lower))
+                                .any(|l| contains_ignore_case(&l.name, lbl_lower))
                         });
                         if !matched {
                             return false;
                         }
                     }
                     if !authors_lower.is_empty() {
-                        let author_lower = pr.author.to_lowercase();
-                        let matched = authors_lower.iter().any(|a| author_lower.contains(a));
+                        let matched = authors_lower
+                            .iter()
+                            .any(|a| contains_ignore_case(&pr.author, a));
                         if !matched {
                             return false;
                         }
@@ -144,15 +163,20 @@ impl App {
                             && self
                                 .pr_groups
                                 .group_of(pr.number)
-                                .is_some_and(|name| name.to_lowercase().contains(&free)))
-                            || pr.title.to_lowercase().contains(&free)
-                            || pr.full_repo().to_lowercase().contains(&free)
-                            || pr.author.to_lowercase().contains(&free)
-                            || pr.number.to_string().contains(&free)
+                                .is_some_and(|name| contains_ignore_case(name, &free)))
+                            || contains_ignore_case(&pr.title, &free)
+                            || if free_has_slash {
+                                contains_ignore_case(&pr.full_repo(), &free)
+                            } else {
+                                contains_ignore_case(&pr.owner, &free)
+                                    || contains_ignore_case(&pr.repo, &free)
+                            }
+                            || contains_ignore_case(&pr.author, &free)
+                            || (free_is_digits && pr.number.to_string().contains(&free))
                             || pr
                                 .labels
                                 .iter()
-                                .any(|l| l.name.to_lowercase().contains(&free))
+                                .any(|l| contains_ignore_case(&l.name, &free))
                     } else {
                         true
                     }

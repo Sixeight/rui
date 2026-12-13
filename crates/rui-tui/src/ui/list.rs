@@ -457,6 +457,7 @@ struct PrListDerived {
 struct PrListDerivedCache {
     visible: std::rc::Rc<Vec<usize>>,
     pr_version: usize,
+    show_pr_history: bool,
     common_repo: Option<String>,
     stack_connectors: std::rc::Rc<HashMap<usize, &'static str>>,
     visible_pos_by_pr: std::rc::Rc<HashMap<usize, usize>>,
@@ -471,10 +472,12 @@ thread_local! {
 
 fn cached_pr_list_derived(visible: &std::rc::Rc<Vec<usize>>, app: &App) -> PrListDerived {
     let pr_version = app.pr_version();
+    let show_pr_history = app.show_pr_history();
     PR_LIST_DERIVED_CACHE.with(|cell| {
         if let Some(cached) = cell.borrow().as_ref()
             && std::rc::Rc::ptr_eq(&cached.visible, visible)
             && cached.pr_version == pr_version
+            && cached.show_pr_history == show_pr_history
         {
             return PrListDerived {
                 common_repo: cached.common_repo.clone(),
@@ -484,7 +487,11 @@ fn cached_pr_list_derived(visible: &std::rc::Rc<Vec<usize>>, app: &App) -> PrLis
         }
 
         let common_repo = common_visible_repo(visible, app.pull_requests());
-        let stack_connectors = std::rc::Rc::new(stack_connectors(visible, app.pull_requests()));
+        let stack_connectors = std::rc::Rc::new(if show_pr_history {
+            HashMap::new()
+        } else {
+            stack_connectors(visible, app.pull_requests())
+        });
         let visible_pos_by_pr = std::rc::Rc::new(
             visible
                 .iter()
@@ -495,6 +502,7 @@ fn cached_pr_list_derived(visible: &std::rc::Rc<Vec<usize>>, app: &App) -> PrLis
         *cell.borrow_mut() = Some(PrListDerivedCache {
             visible: std::rc::Rc::clone(visible),
             pr_version,
+            show_pr_history,
             common_repo: common_repo.clone(),
             stack_connectors: std::rc::Rc::clone(&stack_connectors),
             visible_pos_by_pr: std::rc::Rc::clone(&visible_pos_by_pr),
@@ -1394,6 +1402,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
                                     Span::raw("  ")
                                 },
                                 connector,
+                                app.show_pr_history(),
+                                app.sort_key(),
                                 now,
                             );
                             for line in &mut lines {
@@ -2143,6 +2153,8 @@ fn build_pr_list_lines_with_badges(
         badge_width,
         agent_marker,
         stack_connector,
+        false,
+        crate::types::SortKey::Updated,
         time::OffsetDateTime::now_utc(),
     )
 }
@@ -2155,6 +2167,8 @@ fn build_pr_list_lines_with_badges_at(
     badge_width: usize,
     agent_marker: Span<'static>,
     stack_connector: &'static str,
+    show_pr_history: bool,
+    sort_key: crate::types::SortKey,
     now: time::OffsetDateTime,
 ) -> Vec<Line<'static>> {
     let selected_style = if ctx.selected {
@@ -2289,6 +2303,8 @@ fn build_pr_list_lines_with_badges_at(
         ctx.columns,
         ctx.local_mode,
         ctx.always_show_labels,
+        show_pr_history,
+        sort_key,
         now,
     ));
 
@@ -2606,6 +2622,29 @@ fn creation_age_label_and_color(iso: &str, now: time::OffsetDateTime) -> (String
     (label, color)
 }
 
+fn row_age_label_and_color(
+    pr: &crate::types::PullRequest,
+    show_pr_history: bool,
+    sort_key: crate::types::SortKey,
+    now: time::OffsetDateTime,
+) -> (String, Color) {
+    if !show_pr_history {
+        return creation_age_label_and_color(&pr.created_at, now);
+    }
+    let timestamp = match sort_key {
+        crate::types::SortKey::Created => pr.created_at.as_str(),
+        _ if !pr.updated_at.is_empty() => pr.updated_at.as_str(),
+        _ => pr.created_at.as_str(),
+    };
+    let (label, color) = creation_age_label_and_color(timestamp, now);
+    let color = if pr.state == crate::types::PrState::Open {
+        color
+    } else {
+        crate::ui::theme::dark_gray()
+    };
+    (label, color)
+}
+
 #[cfg(test)]
 fn format_creation_age(iso: &str, now: time::OffsetDateTime) -> String {
     creation_age_label_and_color(iso, now).0
@@ -2631,10 +2670,13 @@ fn build_pr_list_suffix_spans(
         columns,
         local_mode,
         &[],
+        false,
+        crate::types::SortKey::Updated,
         time::OffsetDateTime::now_utc(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_pr_list_suffix_spans_with_priority_at(
     pr: &crate::types::PullRequest,
     author_color: Color,
@@ -2642,9 +2684,11 @@ fn build_pr_list_suffix_spans_with_priority_at(
     columns: PrListColumns,
     local_mode: bool,
     always_show_labels: &[String],
+    show_pr_history: bool,
+    sort_key: crate::types::SortKey,
     now: time::OffsetDateTime,
 ) -> Vec<Span<'static>> {
-    let (age_label, age_color) = creation_age_label_and_color(&pr.created_at, now);
+    let (age_label, age_color) = row_age_label_and_color(pr, show_pr_history, sort_key, now);
     let mut suffix = vec![Span::styled(
         format!("  {}", fit_to_width(&age_label, DATE_WIDTH)),
         Style::default().fg(age_color),
@@ -3342,6 +3386,41 @@ mod tests {
         );
         assert_eq!(format_creation_age("", now), "");
         assert_eq!(format_creation_age("invalid", now), "invalid");
+    }
+
+    #[test]
+    fn pr_history_row_age_tracks_sort_key_and_mutes_closed_prs() {
+        let now = time::OffsetDateTime::parse(
+            "2026-12-13T12:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        let mut pr = make_pr();
+        pr.state = crate::types::PrState::Closed;
+        pr.created_at = "2026-10-07T12:00:00Z".to_string();
+        pr.updated_at = "2026-12-12T12:00:00Z".to_string();
+
+        // History mode sorted by updated shows updated_at and muted color for closed PRs.
+        assert_eq!(
+            row_age_label_and_color(&pr, true, crate::types::SortKey::Updated, now),
+            ("1d ago".to_string(), crate::ui::theme::dark_gray())
+        );
+        // History mode sorted by created shows created_at and muted color for closed PRs.
+        assert_eq!(
+            row_age_label_and_color(&pr, true, crate::types::SortKey::Created, now),
+            ("67d ago".to_string(), crate::ui::theme::dark_gray())
+        );
+        // Open PRs in history mode keep age severity coloring.
+        pr.state = crate::types::PrState::Open;
+        assert_eq!(
+            row_age_label_and_color(&pr, true, crate::types::SortKey::Created, now),
+            ("67d ago".to_string(), crate::ui::theme::red())
+        );
+        // Non-history mode continues to show creation age regardless of sort key.
+        assert_eq!(
+            row_age_label_and_color(&pr, false, crate::types::SortKey::Updated, now),
+            ("67d ago".to_string(), crate::ui::theme::red())
+        );
     }
 
     fn make_pr() -> PullRequest {

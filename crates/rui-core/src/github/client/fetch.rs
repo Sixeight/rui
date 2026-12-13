@@ -133,7 +133,11 @@ fn fetch_history_pages(
         }
         cursor = Some(next);
     }
-    result.prs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    result.prs.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| b.number.cmp(&a.number))
+    });
     Ok(result)
 }
 
@@ -365,7 +369,11 @@ fn fetch_searched_pr_list(
         }
     }
 
-    prs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    prs.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| b.number.cmp(&a.number))
+    });
 
     Ok(PrListFetch {
         prs,
@@ -3610,6 +3618,33 @@ mod tests {
         assert_eq!(calls, 10);
         assert_eq!(emitted, 1_000);
         assert_eq!(result.prs.len(), 1_000);
+    }
+
+    #[test]
+    fn pr_history_fetch_breaks_updated_at_ties_by_pr_number_desc() {
+        let result = fetch_history_pages(
+            "owner",
+            "repo",
+            |_| {
+                Ok(PrListPage {
+                    nodes: vec![
+                        serde_json::json!({"number": 10, "updatedAt": "2026-12-11T10:00:00Z"}),
+                        serde_json::json!({"number": 30, "updatedAt": "2026-12-11T10:00:00Z"}),
+                        serde_json::json!({"number": 20, "updatedAt": "2026-12-11T10:00:00Z"}),
+                    ],
+                    default_branch_name: "main".into(),
+                    next_cursor: None,
+                    rate_limit: None,
+                    viewer_login: "me".into(),
+                    owner_type: None,
+                })
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+
+        let numbers: Vec<u64> = result.prs.iter().map(|pr| pr.number).collect();
+        assert_eq!(numbers, vec![30, 20, 10]);
     }
 
     #[test]

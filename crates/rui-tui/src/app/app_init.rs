@@ -208,6 +208,7 @@ impl App {
             state: crate::types::PrState::Open,
             created_at: String::new(),
             updated_at: String::new(),
+            closed_at: None,
             checks_state: crate::types::ChecksState::Unknown,
             status_hydrated: false,
             details_hydrated: false,

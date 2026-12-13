@@ -2206,7 +2206,7 @@ fn build_pr_list_lines_with_badges_at(
                 Span::raw("  ")
             },
             Span::styled(selection_marker(ctx.selected), selected_style),
-            if pr.conflicting {
+            if pr.state == crate::types::PrState::Open && pr.conflicting {
                 Span::styled(
                     super::icons::conflict_marker(),
                     Style::default().fg(crate::ui::theme::red()),
@@ -2633,8 +2633,14 @@ fn row_age_label_and_color(
     }
     let timestamp = match sort_key {
         crate::types::SortKey::Created => pr.created_at.as_str(),
-        _ if !pr.updated_at.is_empty() => pr.updated_at.as_str(),
-        _ => pr.created_at.as_str(),
+        _ => {
+            let effective = pr.effective_updated_at();
+            if effective.is_empty() {
+                pr.created_at.as_str()
+            } else {
+                effective
+            }
+        }
     };
     let (label, color) = creation_age_label_and_color(timestamp, now);
     let color = if pr.state == crate::types::PrState::Open {
@@ -2745,10 +2751,14 @@ fn owner_shape(pr: &crate::types::PullRequest, is_muted: bool) -> (&'static str,
         return (super::icons::muted_marker(), crate::ui::theme::dark_gray());
     }
 
-    (
-        super::icons::pr_state_marker(pr.draft, pr.auto_merge_enabled),
-        owner_color(pr),
-    )
+    match pr.state {
+        crate::types::PrState::Merged => (super::icons::pr_merged_marker(), pr.state.color()),
+        crate::types::PrState::Closed => (super::icons::pr_closed_marker(), pr.state.color()),
+        crate::types::PrState::Open => (
+            super::icons::pr_state_marker(pr.draft, pr.auto_merge_enabled),
+            owner_color(pr),
+        ),
+    }
 }
 
 fn owner_color(pr: &crate::types::PullRequest) -> Color {
@@ -2893,6 +2903,50 @@ mod tests {
             pr.state = state;
             assert_eq!(row_pr_badges(&pr), vec![(label.to_string(), color)]);
         }
+    }
+
+    #[test]
+    fn merged_and_closed_prs_use_state_icons_and_hide_conflict_marker() {
+        let mut merged = make_pr();
+        merged.state = crate::types::PrState::Merged;
+        merged.auto_merge_enabled = false;
+        merged.draft = false;
+        merged.conflicting = true;
+
+        let (_, merged_color) = owner_shape(&merged, false);
+        assert_eq!(merged_color, crate::ui::theme::magenta());
+
+        let merged_lines = build_pr_list_lines(
+            &merged,
+            ListRowContext {
+                always_show_labels: &[],
+                selected: false,
+                marked: false,
+                is_muted: false,
+                show_repo: false,
+                local_mode: false,
+                author_color: crate::ui::theme::cyan(),
+                user_colors: None,
+                columns: PrListColumns::default(),
+            },
+        );
+        let merged_text: String = merged_lines[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(
+            !merged_text.contains(super::super::icons::conflict_marker().trim()),
+            "merged PR must not show conflict marker: {merged_text}"
+        );
+
+        let mut closed_draft = make_pr();
+        closed_draft.state = crate::types::PrState::Closed;
+        closed_draft.draft = true;
+        closed_draft.conflicting = true;
+
+        let (_, closed_color) = owner_shape(&closed_draft, false);
+        assert_eq!(closed_color, crate::ui::theme::red());
     }
 
     #[test]
@@ -3400,7 +3454,15 @@ mod tests {
         pr.created_at = "2026-10-07T12:00:00Z".to_string();
         pr.updated_at = "2026-12-12T12:00:00Z".to_string();
 
-        // History mode sorted by updated shows updated_at and muted color for closed PRs.
+        // History mode sorted by updated uses closed_at when present on closed/merged PRs
+        // so post-close bot events don't masquerade as recent updates.
+        pr.closed_at = Some("2026-10-08T12:00:00Z".to_string());
+        assert_eq!(
+            row_age_label_and_color(&pr, true, crate::types::SortKey::Updated, now),
+            ("66d ago".to_string(), crate::ui::theme::dark_gray())
+        );
+        // Without closed_at, history mode falls back to updated_at.
+        pr.closed_at = None;
         assert_eq!(
             row_age_label_and_color(&pr, true, crate::types::SortKey::Updated, now),
             ("1d ago".to_string(), crate::ui::theme::dark_gray())
@@ -3436,6 +3498,7 @@ mod tests {
             state: crate::types::PrState::Open,
             created_at: "2026-03-07T09:00:00Z".to_string(),
             updated_at: "2026-03-07T10:14:00Z".to_string(),
+            closed_at: None,
             checks_state: ChecksState::Failure,
             status_hydrated: true,
             details_hydrated: false,

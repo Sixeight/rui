@@ -134,8 +134,8 @@ fn fetch_history_pages(
         cursor = Some(next);
     }
     result.prs.sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
+        b.effective_updated_at()
+            .cmp(a.effective_updated_at())
             .then_with(|| b.number.cmp(&a.number))
     });
     Ok(result)
@@ -156,7 +156,7 @@ fn build_pr_details_query(
         r#"query {{
         repository(owner: "{owner}", name: "{repo}") {{
             pullRequest(number: {number}) {{
-                number state title author {{ login }} updatedAt headRefOid
+                number state title author {{ login }} updatedAt closedAt headRefOid
                 body additions deletions changedFiles
                 {counts}
             }}
@@ -370,8 +370,8 @@ fn fetch_searched_pr_list(
     }
 
     prs.sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
+        b.effective_updated_at()
+            .cmp(a.effective_updated_at())
             .then_with(|| b.number.cmp(&a.number))
     });
 
@@ -928,6 +928,7 @@ fn parse_pr_node(
     let author = node["author"]["login"].as_str().unwrap_or("").to_string();
     let created_at = node["createdAt"].as_str().unwrap_or("").to_string();
     let updated_at = node["updatedAt"].as_str().unwrap_or("").to_string();
+    let closed_at = node["closedAt"].as_str().map(str::to_string);
     let draft = node["isDraft"].as_bool().unwrap_or(false);
     let state = match node["state"].as_str() {
         Some("OPEN") | None => crate::types::PrState::Open,
@@ -969,8 +970,8 @@ fn parse_pr_node(
     let merge_queue_state = node["mergeQueueEntry"]["state"]
         .as_str()
         .map(|s| s.to_string());
-    let auto_merge_enabled =
-        !node["autoMergeRequest"].is_null() || !node["stackAutoMergeRequest"].is_null();
+    let auto_merge_enabled = state == crate::types::PrState::Open
+        && (!node["autoMergeRequest"].is_null() || !node["stackAutoMergeRequest"].is_null());
     let (required_approving_review_count, requires_code_owner_reviews) =
         parse_review_requirements(&node["baseRef"]);
 
@@ -1087,6 +1088,7 @@ fn parse_pr_node(
         state,
         created_at,
         updated_at,
+        closed_at,
         checks_state: parse_check_rollup_state(node),
         status_hydrated: false,
         details_hydrated: node["body"].is_string()
@@ -1110,7 +1112,8 @@ fn parse_pr_node(
         changed_files,
         directly_requested,
         assignees,
-        conflicting: node["mergeable"].as_str() == Some("CONFLICTING"),
+        conflicting: state == crate::types::PrState::Open
+            && node["mergeable"].as_str() == Some("CONFLICTING"),
         review_decision,
         merge_state_status,
         comment_count,
@@ -1175,6 +1178,7 @@ fn pr_list_node_fields() -> &'static str {
                             author { login }
                             createdAt
                             updatedAt
+                            closedAt
                             isDraft
                             mergeable
                             reviewDecision
@@ -1276,7 +1280,7 @@ fn involved_prs_query(
     let page_size = if scope == PrListScope::Mine { 50 } else { 20 };
     let fields = if scope == PrListScope::Mine {
         r#"number state title author { login }
-            createdAt updatedAt isDraft
+            createdAt updatedAt closedAt isDraft
             headRefName headRefOid baseRefName
             labels(first: 20) { nodes { name color } }
             assignees(first: 10) { nodes { login } }
@@ -1384,6 +1388,7 @@ pub fn fetch_single_pr(owner: &str, repo: &str, number: u64) -> Result<PullReque
                     author {{ login }}
                     createdAt
                     updatedAt
+                    closedAt
                     isDraft
                     reviewDecision
                     mergeStateStatus
@@ -3648,6 +3653,51 @@ mod tests {
     }
 
     #[test]
+    fn pr_history_fetch_parses_closed_at_and_sorts_closed_prs_by_closed_at() {
+        let query = involved_prs_query("owner", "repo", "author:@me", "", PrListScope::Mine, None);
+        assert!(query.contains("closedAt"));
+
+        let result = fetch_history_pages(
+            "owner",
+            "repo",
+            |_| {
+                Ok(PrListPage {
+                    nodes: vec![
+                        serde_json::json!({
+                            "number": 36601,
+                            "state": "CLOSED",
+                            "createdAt": "2026-10-07T10:49:13Z",
+                            "updatedAt": "2026-12-12T01:22:17Z",
+                            "closedAt": "2026-10-07T12:25:33Z"
+                        }),
+                        serde_json::json!({
+                            "number": 42015,
+                            "state": "MERGED",
+                            "createdAt": "2026-12-04T08:47:12Z",
+                            "updatedAt": "2026-12-11T14:07:31Z",
+                            "closedAt": "2026-12-11T14:07:27Z"
+                        }),
+                    ],
+                    default_branch_name: "main".into(),
+                    next_cursor: None,
+                    rate_limit: None,
+                    viewer_login: "me".into(),
+                    owner_type: None,
+                })
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+
+        let numbers: Vec<u64> = result.prs.iter().map(|pr| pr.number).collect();
+        assert_eq!(numbers, vec![42015, 36601]);
+        assert_eq!(
+            result.prs[1].closed_at.as_deref(),
+            Some("2026-10-07T12:25:33Z")
+        );
+    }
+
+    #[test]
     fn pr_history_incremental_query_filters_updated_timestamp_only_for_history() {
         let query = involved_prs_query(
             "owner",
@@ -4300,6 +4350,25 @@ mod tests {
         let pr = parse_pr_node(&node, "owner", "repo", "me", &teams, "main").unwrap();
 
         assert!(pr.conflicting);
+    }
+
+    #[test]
+    fn test_parse_pr_node_ignores_conflict_and_auto_merge_for_closed_and_merged_prs() {
+        let teams = std::collections::HashSet::new();
+        for state in ["MERGED", "CLOSED"] {
+            let mut node = make_pr_node("other_user", &[], &[], &[]);
+            node["state"] = serde_json::json!(state);
+            node["mergeable"] = serde_json::json!("CONFLICTING");
+            node["autoMergeRequest"] = serde_json::json!({"enabledAt": "2026-12-11T00:00:00Z"});
+
+            let pr = parse_pr_node(&node, "owner", "repo", "me", &teams, "main").unwrap();
+
+            assert!(!pr.conflicting, "{state} PR must not be conflicting");
+            assert!(
+                !pr.auto_merge_enabled,
+                "{state} PR must not have auto_merge_enabled"
+            );
+        }
     }
 
     #[test]

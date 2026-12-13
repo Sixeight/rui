@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // Bump on any PullRequest serde-shape change, even when serde(default) would
 // read the old cache: defaulted fields can misclassify silently (e.g. a team
 // read back as a user gets re-requested through the wrong REST field).
-const PR_CACHE_SCHEMA: u32 = 8;
+const PR_CACHE_SCHEMA: u32 = 9;
 const PR_CACHE_MAX_AGE_SECS: u64 = 6 * 60 * 60;
 static PR_CACHE_WRITE_ID: AtomicU64 = AtomicU64::new(0);
 

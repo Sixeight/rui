@@ -719,7 +719,9 @@ pub fn apply_checks_update(pr: &mut PullRequest, mut update: ChecksUpdate) {
     pr.status_hydrated = true;
     pr.check_runs = update.check_runs;
     pr.draft = update.draft;
-    if update
+    if pr.state != crate::types::PrState::Open {
+        pr.conflicting = false;
+    } else if update
         .mergeable_state
         .as_deref()
         .is_some_and(|state| state != "UNKNOWN")
@@ -2856,5 +2858,36 @@ mod tests {
         let log = decode_ci_log_bytes(&bytes).unwrap();
         assert!(log.len() <= MAX_CI_LOG_BYTES);
         assert!(log.starts_with(TRUNCATED_CI_LOG_PREFIX));
+    }
+
+    #[test]
+    fn apply_checks_update_clears_conflict_on_closed_and_merged_prs() {
+        for state in [crate::types::PrState::Merged, crate::types::PrState::Closed] {
+            let mut pr = PullRequest::for_test("owner", "repo", 42015);
+            pr.state = state;
+            pr.conflicting = true;
+
+            apply_checks_update(
+                &mut pr,
+                ChecksUpdate {
+                    checks_state: ChecksState::Success,
+                    check_runs: Vec::new(),
+                    draft: false,
+                    conflicting: true,
+                    mergeable_state: Some("CONFLICTING".to_string()),
+                    review_decision: None,
+                    merge_state_status: Some("DIRTY".to_string()),
+                    reviewers: Vec::new(),
+                    review_state: ReviewState::Mine,
+                    directly_requested: false,
+                    head_ref_name: String::new(),
+                    head_oid: String::new(),
+                    required_approving_review_count: 0,
+                    requires_code_owner_reviews: false,
+                },
+            );
+
+            assert!(!pr.conflicting, "{state:?} PR must not be conflicting");
+        }
     }
 }

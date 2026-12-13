@@ -323,6 +323,28 @@ pub(crate) fn pr_state_marker_for_mode(
     }
 }
 
+pub(crate) fn pr_merged_marker() -> &'static str {
+    pr_merged_marker_for_mode(mode())
+}
+
+pub(crate) fn pr_merged_marker_for_mode(mode: IconMode) -> &'static str {
+    match mode {
+        IconMode::Unicode => "● ",
+        IconMode::Nerd => "\u{eafe} ", // nf-cod-git_merge
+    }
+}
+
+pub(crate) fn pr_closed_marker() -> &'static str {
+    pr_closed_marker_for_mode(mode())
+}
+
+pub(crate) fn pr_closed_marker_for_mode(mode: IconMode) -> &'static str {
+    match mode {
+        IconMode::Unicode => "× ",
+        IconMode::Nerd => "\u{ebda} ", // nf-cod-git_pull_request_closed
+    }
+}
+
 pub(crate) fn ci_legend_symbols() -> &'static str {
     ci_legend_symbols_for_mode(mode())
 }
@@ -1023,6 +1045,11 @@ mod tests {
                 )),
                 2
             );
+        }
+
+        for mode in [IconMode::Unicode, IconMode::Nerd] {
+            assert_eq!(UnicodeWidthStr::width(pr_merged_marker_for_mode(mode)), 2);
+            assert_eq!(UnicodeWidthStr::width(pr_closed_marker_for_mode(mode)), 2);
         }
 
         assert_eq!(agent_legend_symbols_for_mode(IconMode::Unicode), "⚙ / ?");

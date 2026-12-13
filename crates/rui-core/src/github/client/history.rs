@@ -52,8 +52,8 @@ fn merge_pr_history(prs: &mut Vec<crate::types::PullRequest>, page: &[crate::typ
     }
     *prs = by_key.into_values().collect();
     prs.sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
+        b.effective_updated_at()
+            .cmp(a.effective_updated_at())
             .then_with(|| b.number.cmp(&a.number))
     });
 }
@@ -254,5 +254,24 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn pr_history_merge_sorts_closed_prs_by_closed_at() {
+        let mut old_closed = pr(36601, "2026-12-12T01:22:17Z");
+        old_closed.state = PrState::Closed;
+        old_closed.closed_at = Some("2026-10-07T12:25:33Z".into());
+
+        let mut recent_merged = pr(42015, "2026-12-11T14:07:31Z");
+        recent_merged.state = PrState::Merged;
+        recent_merged.closed_at = Some("2026-12-11T14:07:27Z".into());
+
+        let result = refresh_pr_history(Some(cache(vec![recent_merged])), |_| {
+            Ok(fetched(vec![old_closed]))
+        })
+        .unwrap();
+
+        let numbers: Vec<u64> = result.prs.iter().map(|pr| pr.number).collect();
+        assert_eq!(numbers, vec![42015, 36601]);
     }
 }

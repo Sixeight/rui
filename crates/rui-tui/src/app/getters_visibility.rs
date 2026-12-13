@@ -216,16 +216,21 @@ impl App {
             let primary = match key {
                 SortKey::Attention => inbox_attention_rank(&prs[a])
                     .cmp(&inbox_attention_rank(&prs[b]))
-                    .then_with(|| prs[a].updated_at.cmp(&prs[b].updated_at))
+                    .then_with(|| {
+                        prs[a]
+                            .effective_updated_at()
+                            .cmp(prs[b].effective_updated_at())
+                    })
                     .then_with(|| prs[a].created_at.cmp(&prs[b].created_at)),
                 SortKey::Updated => prs[a]
-                    .updated_at
-                    .cmp(&prs[b].updated_at)
+                    .effective_updated_at()
+                    .cmp(prs[b].effective_updated_at())
                     .then_with(|| prs[a].created_at.cmp(&prs[b].created_at)),
-                SortKey::Created => prs[a]
-                    .created_at
-                    .cmp(&prs[b].created_at)
-                    .then_with(|| prs[a].updated_at.cmp(&prs[b].updated_at)),
+                SortKey::Created => prs[a].created_at.cmp(&prs[b].created_at).then_with(|| {
+                    prs[a]
+                        .effective_updated_at()
+                        .cmp(prs[b].effective_updated_at())
+                }),
                 SortKey::Author => prs[a]
                     .author
                     .to_lowercase()
@@ -233,8 +238,12 @@ impl App {
             };
             let ord = if desc { primary.reverse() } else { primary };
             let ord = if key == SortKey::Author {
-                ord.then_with(|| prs[b].updated_at.cmp(&prs[a].updated_at))
-                    .then_with(|| prs[b].created_at.cmp(&prs[a].created_at))
+                ord.then_with(|| {
+                    prs[b]
+                        .effective_updated_at()
+                        .cmp(prs[a].effective_updated_at())
+                })
+                .then_with(|| prs[b].created_at.cmp(&prs[a].created_at))
             } else {
                 ord
             };
@@ -574,6 +583,7 @@ mod tests {
             state: crate::types::PrState::Open,
             created_at: "2024-01-01T00:00:00Z".to_string(),
             updated_at: "2024-01-01T00:00:00Z".to_string(),
+            closed_at: None,
             checks_state: ChecksState::Unknown,
             status_hydrated: false,
             details_hydrated: false,
@@ -1066,6 +1076,41 @@ mod tests {
             .map(|i| app.pull_requests[i].number)
             .collect();
         assert_eq!(attention_numbers, vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn pr_history_updated_sort_uses_closed_at_for_closed_and_merged_prs() {
+        let mut app = test_app();
+        // Long-closed PR whose updatedAt was bumped later by e.g. head_ref_deleted.
+        let mut old_closed = make_pr(36601, ReviewState::Mine);
+        old_closed.state = crate::types::PrState::Closed;
+        old_closed.created_at = "2026-10-07T10:49:13Z".to_string();
+        old_closed.closed_at = Some("2026-10-07T12:25:33Z".to_string());
+        old_closed.updated_at = "2026-12-12T01:22:17Z".to_string();
+
+        let mut recent_merged = make_pr(42015, ReviewState::Mine);
+        recent_merged.state = crate::types::PrState::Merged;
+        recent_merged.created_at = "2026-12-04T08:47:12Z".to_string();
+        recent_merged.closed_at = Some("2026-12-11T14:07:27Z".to_string());
+        recent_merged.updated_at = "2026-12-11T14:07:31Z".to_string();
+
+        let mut active_open = make_pr(41000, ReviewState::Mine);
+        active_open.state = crate::types::PrState::Open;
+        active_open.created_at = "2026-11-01T00:00:00Z".to_string();
+        active_open.closed_at = None;
+        active_open.updated_at = "2026-12-12T00:00:00Z".to_string();
+
+        app.pull_requests = vec![old_closed, recent_merged, active_open];
+        app.show_pr_history = true;
+        app.sort_key = SortKey::Updated;
+        app.sort_dir = SortDir::Desc;
+
+        let numbers: Vec<u64> = app
+            .compute_visible_prs()
+            .into_iter()
+            .map(|i| app.pull_requests[i].number)
+            .collect();
+        assert_eq!(numbers, vec![41000, 42015, 36601]);
     }
 
     #[test]

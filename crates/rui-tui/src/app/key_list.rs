@@ -59,6 +59,10 @@ pub(super) fn merge_pending_action(pr: &PullRequest) -> Result<MergeOperation, &
         Ok(MergeOperation::EnableAutoMerge)
     } else if is_legacy_stacked_pr(pr) {
         merge_block_reason(pr).map_or(Ok(MergeOperation::Merge), Err)
+    } else if pr.stack_number.is_none() && merge_block_reason(pr).is_none() {
+        // A PR that can merge now merges directly, so repositories that turn
+        // auto-merge off still merge ready PRs.
+        Ok(MergeOperation::Merge)
     } else {
         Ok(MergeOperation::EnableAutoMerge)
     }
@@ -843,7 +847,7 @@ mod tests {
         assert_eq!(merge_popup_block_reason(&pr), None);
         assert!(matches!(
             merge_pending_action(&pr),
-            Ok(MergeOperation::EnableAutoMerge)
+            Ok(MergeOperation::Merge)
         ));
     }
 

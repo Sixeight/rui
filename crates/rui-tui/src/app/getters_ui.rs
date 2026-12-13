@@ -951,6 +951,7 @@ mod tests {
         });
         app.pull_requests = prs;
         app.selected_index = selected;
+        app.merge_method = MergeMethod::Squash;
         app
     }
 

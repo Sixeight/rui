@@ -1924,6 +1924,7 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
+        app.merge_method = crate::types::MergeMethod::Squash;
         app.pull_requests = vec![
             stacked_pr(11, 100, 1),
             stacked_pr(12, 100, 2),
@@ -2018,6 +2019,7 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
+        app.merge_method = crate::types::MergeMethod::Squash;
         let mut parent = local_pr();
         parent.number = 1;
         parent.head_ref_name = "parent-branch".to_string();
@@ -2073,6 +2075,7 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
+        app.merge_method = crate::types::MergeMethod::Squash;
         app.pull_requests = vec![
             stacked_pr(11, 100, 1),
             stacked_pr(12, 100, 2),

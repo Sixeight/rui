@@ -610,7 +610,7 @@ impl App {
             merge_popup_target: None,
             merge_popup_mode: None,
             merge: TextArea::default(),
-            merge_method: MergeMethod::Squash,
+            merge_method: MergeMethod::Merge,
             merge_focus: MergeFocus::Body,
             url_selector_open: false,
             url_selector_urls: Vec::new(),

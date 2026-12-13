@@ -631,11 +631,28 @@ mod tests {
     }
 
     #[test]
-    fn merge_popup_enter_chooses_auto_merge_for_a_normal_pr() {
+    fn merge_popup_enter_merges_a_ready_normal_pr_directly() {
         let mut app = test_app();
         app.pull_requests
             .push(PullRequest::for_test("owner", "repo", 1));
         app.pull_requests[0].is_author = true;
+
+        app.handle_merge_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        assert!(matches!(
+            app.pending_action,
+            Some(PendingAction::MergePr(_))
+        ));
+        assert!(!app.merge_popup);
+    }
+
+    #[test]
+    fn merge_popup_enter_chooses_auto_merge_while_checks_run() {
+        let mut app = test_app();
+        app.pull_requests
+            .push(PullRequest::for_test("owner", "repo", 1));
+        app.pull_requests[0].is_author = true;
+        app.pull_requests[0].checks_state = crate::types::ChecksState::Pending;
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
@@ -992,7 +1009,7 @@ mod tests {
         }
         assert_eq!(app.queued_github_mutations.len(), 1);
         match app.queued_github_mutations.front() {
-            Some(PendingAction::EnableAutoMerge(req)) => assert_eq!(req.key.2, 20),
+            Some(PendingAction::MergePr(req)) => assert_eq!(req.key.2, 20),
             _ => panic!("expected queued batch merge to target #20"),
         }
     }
@@ -1016,7 +1033,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_popup_enter_enables_auto_merge_for_other_authors_pr() {
+    fn merge_popup_enter_merges_other_authors_ready_pr() {
         let mut app = App::new_test(crate::local::LocalRepo {
             root: std::path::PathBuf::from("/tmp/repo"),
             owner: "owner".to_string(),
@@ -1032,8 +1049,8 @@ mod tests {
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
         match app.pending_action {
-            Some(PendingAction::EnableAutoMerge(ref req)) => assert_eq!(req.key.2, 42),
-            _ => panic!("expected EnableAutoMerge for #42"),
+            Some(PendingAction::MergePr(ref req)) => assert_eq!(req.key.2, 42),
+            _ => panic!("expected MergePr for #42"),
         }
         assert!(!app.merge_popup);
     }

@@ -323,13 +323,18 @@ impl App {
         let crate::types::Screen::Review(index) = self.screen else {
             return Vec::new();
         };
-        self.pull_requests
-            .get(index)
-            .into_iter()
-            .flat_map(|pr| pr.check_runs.iter().enumerate())
+        let Some(pr) = self.pull_requests.get(index) else {
+            return Vec::new();
+        };
+        let mut indices: Vec<usize> = pr
+            .check_runs
+            .iter()
+            .enumerate()
             .filter(|(_, run)| query.is_empty() || run.name.to_lowercase().contains(&query))
             .map(|(index, _)| index)
-            .collect()
+            .collect();
+        indices.sort_by_key(|&index| pr.check_runs[index].sort_priority());
+        indices
     }
 
     pub fn ci_annotation_scroll(&self) -> usize {

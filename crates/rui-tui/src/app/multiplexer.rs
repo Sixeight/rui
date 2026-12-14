@@ -997,18 +997,46 @@ mod tests {
         assert_eq!(rex_program_from(Some(dir.path())), bin.into_os_string());
     }
 
+    /// Write a script and return once it can be executed. A child that
+    /// another test thread forks while the script is open for writing
+    /// inherits that descriptor, and exec fails with ETXTBSY until it execs.
+    #[cfg(unix)]
+    fn write_executable(path: &Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        loop {
+            match Command::new(path).arg("--probe").output() {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::yield_now();
+                }
+                result => {
+                    let output = result.unwrap();
+                    assert!(
+                        output.status.success(),
+                        "probe failed: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn custom_multiplexer_command_runs_split_window_and_surfaces_stderr() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("invocations.log");
         let script = dir.path().join("mock-mux");
-        std::fs::write(
+        write_executable(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\n\
+                 if [ \"$1\" = \"--probe\" ]; then\n\
+                     exit 0\n\
+                 fi\n\
                  if [ \"$1\" = \"--fail\" ]; then\n\
                      echo 'mux unavailable' >&2\n\
                      exit 1\n\
@@ -1016,9 +1044,7 @@ mod tests {
                  printf '%s\\n' \"$@\" > '{}'\n",
                 shell_single_quote(&log.display().to_string()),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let mux = Multiplexer::Command(vec![script.display().to_string()]);
         let cmd = [OsString::from("claude"), OsString::from("--resume")];

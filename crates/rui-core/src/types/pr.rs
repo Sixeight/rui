@@ -148,6 +148,29 @@ impl CheckRun {
         }
         self.started_at.is_some() && self.completed_at.is_none()
     }
+
+    pub fn sort_priority(&self) -> u8 {
+        match self.state {
+            ChecksState::Failure => match self.conclusion.as_str() {
+                "CANCELLED" => 1,
+                _ => 0,
+            },
+            ChecksState::Pending => {
+                if self.status == "WAITING" {
+                    2
+                } else if self.is_running() {
+                    3
+                } else {
+                    4
+                }
+            }
+            ChecksState::Unknown => 5,
+            ChecksState::Success => match self.conclusion.as_str() {
+                "NEUTRAL" | "SKIPPED" => 7,
+                _ => 6,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

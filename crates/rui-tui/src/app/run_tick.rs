@@ -296,6 +296,10 @@ impl App {
                 self.ensure_ci_selection_is_visible();
                 self.reset_ci_detail_view();
             }
+        } else if self.ci_popup_open
+            && let Some(&index) = self.visible_ci_check_indices().first()
+        {
+            self.ci_popup_index = index;
         }
         hydrated
     }
@@ -1803,6 +1807,27 @@ mod tests {
         assert_eq!(app.ci_detail_pending_scroll.get(), None);
         assert_eq!(app.ci_detail_end_offset.get(), None);
         assert_eq!(app.ci_detail_pending_focus_group.get(), None);
+    }
+
+    #[test]
+    fn ci_popup_selects_top_priority_check_when_checks_finish_loading() {
+        let mut app = two_pr_app();
+        app.toggle_checks_panel();
+        assert!(app.ci_popup_open);
+
+        let pass = ci_elapsed_completed_check("pass");
+        let mut fail = ci_elapsed_completed_check("fail");
+        fail.state = ChecksState::Failure;
+        fail.conclusion = "FAILURE".into();
+        let keys = vec![("owner".into(), "repo".into(), 2)];
+        let update = ci_elapsed_checks_update(vec![pass, fail], "");
+
+        app.apply_ci_checks_updates(&keys, vec![Some(update)]);
+
+        assert_eq!(
+            app.pull_requests[1].check_runs[app.ci_popup_index].name,
+            "fail"
+        );
     }
 
     #[tokio::test]

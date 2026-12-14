@@ -418,7 +418,11 @@ impl App {
         self.ci_popup_open = true;
         self.ci_summary_refresh = true;
         self.ci_search.cancel();
-        self.ci_popup_index = 0;
+        self.ci_popup_index = self
+            .visible_ci_check_indices()
+            .first()
+            .copied()
+            .unwrap_or(0);
         self.ci_annotation_scroll = 0;
         self.ci_detail_pending_scroll.set(None);
         self.ci_detail_end_offset.set(None);

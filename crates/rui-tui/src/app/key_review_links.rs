@@ -1916,6 +1916,95 @@ mod tests {
     }
 
     #[test]
+    fn ci_popup_orders_actionable_checks_first_and_selects_top_on_open() {
+        let mut app = App::new_test(test_local_repo());
+        app.screen = Screen::Review(0);
+        let mut pr = test_pr("");
+        let make = |name: &str, state, status: &str, conclusion: &str| crate::types::CheckRun {
+            name: name.into(),
+            state,
+            status: status.into(),
+            details_url: format!("https://example.com/{name}"),
+            conclusion: conclusion.into(),
+            started_at: None,
+            completed_at: None,
+            output_summary: String::new(),
+        };
+        pr.check_runs = vec![
+            make(
+                "pass",
+                crate::types::ChecksState::Success,
+                "COMPLETED",
+                "SUCCESS",
+            ),
+            make(
+                "skipped",
+                crate::types::ChecksState::Success,
+                "COMPLETED",
+                "SKIPPED",
+            ),
+            make("queued", crate::types::ChecksState::Pending, "QUEUED", ""),
+            make(
+                "running",
+                crate::types::ChecksState::Pending,
+                "IN_PROGRESS",
+                "",
+            ),
+            make("waiting", crate::types::ChecksState::Pending, "WAITING", ""),
+            make(
+                "cancelled",
+                crate::types::ChecksState::Failure,
+                "COMPLETED",
+                "CANCELLED",
+            ),
+            make(
+                "action",
+                crate::types::ChecksState::Failure,
+                "COMPLETED",
+                "ACTION_REQUIRED",
+            ),
+            make(
+                "failed",
+                crate::types::ChecksState::Failure,
+                "COMPLETED",
+                "FAILURE",
+            ),
+        ];
+        app.pull_requests.push(pr);
+
+        app.toggle_checks_panel();
+
+        let visible_names: Vec<&str> = app
+            .visible_ci_check_indices()
+            .into_iter()
+            .map(|i| app.pull_requests[0].check_runs[i].name.as_str())
+            .collect();
+        assert_eq!(
+            visible_names,
+            vec![
+                "action",
+                "failed",
+                "cancelled",
+                "waiting",
+                "running",
+                "queued",
+                "pass",
+                "skipped",
+            ]
+        );
+        assert_eq!(
+            app.pull_requests[0].check_runs[app.ci_popup_index].name,
+            "action"
+        );
+
+        app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(
+            app.pull_requests[0].check_runs[app.ci_popup_index].name,
+            "failed"
+        );
+    }
+
+    #[test]
     fn ci_detail_cursor_moves_with_jk_and_toggles_group_under_cursor() {
         let mut app = App::new_test(test_local_repo());
         app.screen = Screen::Review(0);

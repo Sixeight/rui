@@ -590,7 +590,12 @@ fn parse_checks_data(
         keep.sort_unstable();
         keep.into_iter().map(|i| parsed_runs[i].0.clone()).collect()
     };
-    check_runs.sort_by_key(|run| Reverse(check_run_duration_seconds(run)));
+    check_runs.sort_by_key(|run| {
+        (
+            run.sort_priority(),
+            Reverse(check_run_duration_seconds(run)),
+        )
+    });
     if !check_runs.is_empty() {
         if check_runs.iter().any(|c| c.state == ChecksState::Failure) {
             checks_state = ChecksState::Failure;
@@ -1743,6 +1748,155 @@ mod tests {
             vec!["running", "long", "medium", "short", "legacy-status"]
         );
         assert!(result.check_runs[1].output_summary.contains("line 6"));
+    }
+
+    #[test]
+    fn parse_checks_data_prioritizes_failures_and_actionable_checks_before_passing() {
+        let json: serde_json::Value = serde_json::json!({
+            "data": {
+                "pr0": {
+                    "pullRequest": {
+                        "headRefOid": "head-1",
+                        "commits": { "nodes": [{ "commit": { "statusCheckRollup": {
+                            "state": "FAILURE",
+                            "contexts": { "nodes": [
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "pass-long",
+                                    "status": "COMPLETED",
+                                    "conclusion": "SUCCESS",
+                                    "detailsUrl": "",
+                                    "startedAt": "2024-01-15T12:00:00Z",
+                                    "completedAt": "2024-01-15T12:10:00Z",
+                                    "summary": ""
+                                },
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "skipped",
+                                    "status": "COMPLETED",
+                                    "conclusion": "SKIPPED",
+                                    "detailsUrl": "",
+                                    "startedAt": "2024-01-15T12:00:00Z",
+                                    "completedAt": "2024-01-15T12:00:05Z",
+                                    "summary": ""
+                                },
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "neutral",
+                                    "status": "COMPLETED",
+                                    "conclusion": "NEUTRAL",
+                                    "detailsUrl": "",
+                                    "startedAt": "2024-01-15T12:00:00Z",
+                                    "completedAt": "2024-01-15T12:01:00Z",
+                                    "summary": ""
+                                },
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "stale",
+                                    "status": "COMPLETED",
+                                    "conclusion": "STALE",
+                                    "detailsUrl": "",
+                                    "startedAt": "2024-01-15T12:00:00Z",
+                                    "completedAt": "2024-01-15T12:02:00Z",
+                                    "summary": ""
+                                },
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "queued",
+                                    "status": "QUEUED",
+                                    "conclusion": null,
+                                    "detailsUrl": "",
+                                    "startedAt": null,
+                                    "completedAt": null,
+                                    "summary": ""
+                                },
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "running",
+                                    "status": "IN_PROGRESS",
+                                    "conclusion": null,
+                                    "detailsUrl": "",
+                                    "startedAt": "2024-01-15T12:00:00Z",
+                                    "completedAt": null,
+                                    "summary": ""
+                                },
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "deploy-approval",
+                                    "status": "WAITING",
+                                    "conclusion": null,
+                                    "detailsUrl": "",
+                                    "startedAt": "2024-01-15T12:00:00Z",
+                                    "completedAt": null,
+                                    "summary": ""
+                                },
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "cancelled",
+                                    "status": "COMPLETED",
+                                    "conclusion": "CANCELLED",
+                                    "detailsUrl": "",
+                                    "startedAt": "2024-01-15T12:00:00Z",
+                                    "completedAt": "2024-01-15T12:05:00Z",
+                                    "summary": ""
+                                },
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "fail-fast",
+                                    "status": "COMPLETED",
+                                    "conclusion": "FAILURE",
+                                    "detailsUrl": "",
+                                    "startedAt": "2024-01-15T12:00:00Z",
+                                    "completedAt": "2024-01-15T12:00:10Z",
+                                    "summary": ""
+                                },
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "action-needed",
+                                    "status": "COMPLETED",
+                                    "conclusion": "ACTION_REQUIRED",
+                                    "detailsUrl": "",
+                                    "startedAt": "2024-01-15T12:00:00Z",
+                                    "completedAt": "2024-01-15T12:01:00Z",
+                                    "summary": ""
+                                },
+                                {
+                                    "__typename": "StatusContext",
+                                    "context": "legacy-error",
+                                    "state": "ERROR",
+                                    "targetUrl": ""
+                                }
+                            ] }
+                        } } }] },
+                        "latestReviews": { "nodes": [] },
+                        "reviewRequests": { "nodes": [] }
+                    }
+                }
+            }
+        });
+
+        let result = parse_checks_data(&json, 0, false, ReviewState::Mine, &None).unwrap();
+        let names: Vec<&str> = result
+            .check_runs
+            .iter()
+            .map(|run| run.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "action-needed",
+                "fail-fast",
+                "legacy-error",
+                "cancelled",
+                "deploy-approval",
+                "running",
+                "queued",
+                "stale",
+                "pass-long",
+                "neutral",
+                "skipped",
+            ]
+        );
     }
 
     #[test]

@@ -234,8 +234,96 @@ fn review_header_ci_pill(pr: &crate::types::PullRequest) -> Option<Span<'static>
     ))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReviewHeaderDiffStats {
+    impl_additions: u64,
+    impl_deletions: u64,
+    test_additions: u64,
+    test_deletions: u64,
+}
+
+fn review_header_diff_stats(
+    pr: &crate::types::PullRequest,
+    diff_files: &[crate::types::DiffFile],
+) -> Option<ReviewHeaderDiffStats> {
+    let mut stats = ReviewHeaderDiffStats {
+        impl_additions: 0,
+        impl_deletions: 0,
+        test_additions: 0,
+        test_deletions: 0,
+    };
+    for file in diff_files {
+        let added = file.added_count() as u64;
+        let removed = file.removed_count() as u64;
+        if file.is_test {
+            stats.test_additions = stats.test_additions.saturating_add(added);
+            stats.test_deletions = stats.test_deletions.saturating_add(removed);
+        } else {
+            stats.impl_additions = stats.impl_additions.saturating_add(added);
+            stats.impl_deletions = stats.impl_deletions.saturating_add(removed);
+        }
+    }
+
+    if stats.impl_additions > 0
+        || stats.impl_deletions > 0
+        || stats.test_additions > 0
+        || stats.test_deletions > 0
+    {
+        return Some(stats);
+    }
+
+    if pr.additions > 0 || pr.deletions > 0 {
+        return Some(ReviewHeaderDiffStats {
+            impl_additions: pr.additions,
+            impl_deletions: pr.deletions,
+            test_additions: 0,
+            test_deletions: 0,
+        });
+    }
+
+    None
+}
+
+fn review_header_diff_stat_spans(stats: ReviewHeaderDiffStats) -> Vec<Span<'static>> {
+    let muted = crate::ui::theme::muted();
+    let push_counts = |spans: &mut Vec<Span<'static>>, additions: u64, deletions: u64| {
+        spans.push(Span::styled(
+            format!("+{additions}"),
+            Style::default().fg(crate::ui::theme::green()),
+        ));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(
+            format!("-{deletions}"),
+            Style::default().fg(crate::ui::theme::red()),
+        ));
+    };
+
+    let has_impl = stats.impl_additions > 0 || stats.impl_deletions > 0;
+    let has_test = stats.test_additions > 0 || stats.test_deletions > 0;
+    let mut spans = Vec::new();
+    match (has_impl, has_test) {
+        (true, true) => {
+            spans.push(Span::styled("impl ", muted));
+            push_counts(&mut spans, stats.impl_additions, stats.impl_deletions);
+            spans.push(Span::styled(" · ", muted));
+            spans.push(Span::styled("test ", muted));
+            push_counts(&mut spans, stats.test_additions, stats.test_deletions);
+        }
+        (false, true) => {
+            spans.push(Span::styled("test ", muted));
+            push_counts(&mut spans, stats.test_additions, stats.test_deletions);
+        }
+        (true, false) => {
+            push_counts(&mut spans, stats.impl_additions, stats.impl_deletions);
+        }
+        (false, false) => {}
+    }
+    spans
+}
+
 fn review_header_right_segments(
     pr: &crate::types::PullRequest,
+    diff_files: &[crate::types::DiffFile],
     is_local: bool,
 ) -> Vec<ReviewHeaderRightSegment> {
     let mut segments = Vec::new();
@@ -260,19 +348,9 @@ fn review_header_right_segments(
             target: Some(crate::app::screen_links::ClickTarget::ReviewOpenComments),
         });
     }
-    if pr.additions > 0 || pr.deletions > 0 {
+    if let Some(stats) = review_header_diff_stats(pr, diff_files) {
         segments.push(ReviewHeaderRightSegment {
-            spans: vec![
-                Span::styled(
-                    format!("+{}", pr.additions),
-                    Style::default().fg(crate::ui::theme::green()),
-                ),
-                Span::raw(" "),
-                Span::styled(
-                    format!("-{}", pr.deletions),
-                    Style::default().fg(crate::ui::theme::red()),
-                ),
-            ],
+            spans: review_header_diff_stat_spans(stats),
             target: None,
         });
     }
@@ -280,8 +358,12 @@ fn review_header_right_segments(
 }
 
 #[cfg(test)]
-fn review_header_right_spans(pr: &crate::types::PullRequest, is_local: bool) -> Vec<Span<'static>> {
-    let segments = review_header_right_segments(pr, is_local);
+fn review_header_right_spans(
+    pr: &crate::types::PullRequest,
+    diff_files: &[crate::types::DiffFile],
+    is_local: bool,
+) -> Vec<Span<'static>> {
+    let segments = review_header_right_segments(pr, diff_files, is_local);
     let mut spans = Vec::new();
     for (idx, segment) in segments.into_iter().enumerate() {
         if idx > 0 {
@@ -665,7 +747,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 }
 
                 // === Right-side spans: clickable PR facets (CI, Comments) + diff stats ===
-                let right_segments = review_header_right_segments(pr, is_local);
+                let right_segments = review_header_right_segments(pr, app.diff_files(), is_local);
                 let mut right_spans: Vec<Span<'static>> = Vec::new();
                 let mut right_targets: Vec<(usize, usize, crate::app::screen_links::ClickTarget)> =
                     Vec::new();
@@ -1254,7 +1336,7 @@ mod tests {
         pr.unresolved_threads_hydrated = true;
         pr.unresolved_review_thread_count = 3;
 
-        let spans = super::review_header_right_spans(&pr, false);
+        let spans = super::review_header_right_spans(&pr, &[], false);
         let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, "● 3  +42 -8 ");
 
@@ -1281,21 +1363,185 @@ mod tests {
                 completed_at: None,
             },
         ];
-        let with_ci: String = super::review_header_right_spans(&pr, false)
+        let with_ci: String = super::review_header_right_spans(&pr, &[], false)
             .iter()
             .map(|s| s.content.as_ref())
             .collect();
         assert_eq!(with_ci, "✗ 1/2  ● 3  +42 -8 ");
 
-        let local_spans = super::review_header_right_spans(&pr, true);
+        let local_spans = super::review_header_right_spans(&pr, &[], true);
         let local_text: String = local_spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(local_text, "+42 -8 ");
 
         crate::ui::icons::with_mode(crate::ui::icons::IconMode::Nerd, || {
-            let nerd_spans = super::review_header_right_spans(&pr, false);
+            let nerd_spans = super::review_header_right_spans(&pr, &[], false);
             let nerd_text: String = nerd_spans.iter().map(|s| s.content.as_ref()).collect();
             assert_eq!(nerd_text, "\u{ea76} 1/2  \u{ec0a} 3  +42 -8 ");
         });
+    }
+
+    #[test]
+    fn review_header_right_spans_splits_implementation_and_test_diff_stats() {
+        let mut pr = crate::types::PullRequest::for_test("owner", "repo", 12);
+        pr.additions = 5;
+        pr.deletions = 2;
+        pr.checks_state = crate::types::ChecksState::Success;
+        pr.unresolved_threads_hydrated = true;
+        pr.unresolved_review_thread_count = 1;
+
+        let files = vec![
+            crate::types::DiffFile::from_patch(
+                "src/lib.rs",
+                "@@ -1,2 +1,4 @@\n context\n-old\n+new 1\n+new 2\n+new 3",
+                "modified",
+            ),
+            crate::types::DiffFile::from_patch(
+                "tests/lib_test.rs",
+                "@@ -1,2 +1,3 @@\n context\n-old test\n+new test 1\n+new test 2",
+                "modified",
+            ),
+        ];
+
+        let spans = super::review_header_right_spans(&pr, &files, false);
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "✓  ● 1  impl +3 -1 · test +2 -1 ");
+
+        let span_style = |needle: &str| {
+            spans
+                .iter()
+                .find(|s| s.content.as_ref() == needle)
+                .map(|s| s.style)
+        };
+        assert_eq!(span_style("impl "), Some(crate::ui::theme::muted()));
+        assert_eq!(span_style(" · "), Some(crate::ui::theme::muted()));
+        assert_eq!(span_style("test "), Some(crate::ui::theme::muted()));
+        assert_eq!(
+            span_style("+3"),
+            Some(ratatui::style::Style::default().fg(crate::ui::theme::green()))
+        );
+        assert_eq!(
+            span_style("-1"),
+            Some(ratatui::style::Style::default().fg(crate::ui::theme::red()))
+        );
+    }
+
+    #[test]
+    fn review_header_right_spans_shows_plain_total_without_test_changes() {
+        let pr = crate::types::PullRequest::for_test("owner", "repo", 12);
+        let files = vec![crate::types::DiffFile::from_patch(
+            "src/lib.rs",
+            "@@ -1,2 +1,4 @@\n context\n-old\n+new 1\n+new 2\n+new 3",
+            "modified",
+        )];
+
+        let spans = super::review_header_right_spans(&pr, &files, true);
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "+3 -1 ");
+    }
+
+    #[test]
+    fn review_header_right_spans_labels_test_only_changes() {
+        let pr = crate::types::PullRequest::for_test("owner", "repo", 12);
+        let files = vec![crate::types::DiffFile::from_patch(
+            "tests/lib_test.rs",
+            "@@ -1,2 +1,4 @@\n context\n-old\n+new 1\n+new 2\n+new 3",
+            "modified",
+        )];
+
+        let spans = super::review_header_right_spans(&pr, &files, true);
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "test +3 -1 ");
+    }
+
+    #[test]
+    fn review_header_right_spans_respects_custom_is_test_flag() {
+        let pr = crate::types::PullRequest::for_test("owner", "repo", 12);
+        let mut custom_test = crate::types::DiffFile::from_patch(
+            "fixtures/check.rs",
+            "@@ -1 +1,2 @@\n-a\n+b\n+c",
+            "modified",
+        );
+        custom_test.is_test = true;
+        let mut negated_test = crate::types::DiffFile::from_patch(
+            "tests/helper.rs",
+            "@@ -1,2 +1 @@\n-x\n-y\n+z",
+            "modified",
+        );
+        negated_test.is_test = false;
+
+        let spans = super::review_header_right_spans(&pr, &[custom_test, negated_test], true);
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "impl +1 -2 · test +2 -1 ");
+    }
+
+    #[test]
+    fn review_header_right_spans_falls_back_to_pr_totals_when_diff_files_have_no_counts() {
+        let mut pr = crate::types::PullRequest::for_test("owner", "repo", 12);
+        pr.additions = 20;
+        pr.deletions = 5;
+        let status_only = vec![crate::types::DiffFile::from_status(
+            "assets/logo.png",
+            "modified",
+        )];
+
+        let spans = super::review_header_right_spans(&pr, &status_only, false);
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "+20 -5 ");
+    }
+
+    #[test]
+    fn review_header_draw_renders_split_impl_and_test_diff_stats() {
+        use crate::app::App;
+        use crate::app::screen_links::ClickTarget;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".to_string(),
+            repo: "repo".to_string(),
+        });
+        let mut pr = crate::types::PullRequest::for_test("owner", "repo", 42);
+        pr.title = "Split diff stats".to_string();
+        pr.checks_state = crate::types::ChecksState::Success;
+        pr.unresolved_threads_hydrated = true;
+        pr.unresolved_review_thread_count = 2;
+        pr.additions = 5;
+        pr.deletions = 2;
+        app.set_pull_requests_for_test(vec![pr]);
+        app.set_diff_files_for_test(vec![
+            crate::types::DiffFile::from_patch(
+                "src/main.rs",
+                "@@ -1 +1,3 @@\n-old\n+a\n+b\n+c",
+                "modified",
+            ),
+            crate::types::DiffFile::from_patch(
+                "tests/main_test.rs",
+                "@@ -1 +1,2 @@\n-old\n+x\n+y",
+                "modified",
+            ),
+        ]);
+        app.set_review_screen_for_test(DiffFocus::DiffContent);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal.draw(|frame| super::draw(frame, &app)).unwrap();
+
+        let row0: String = (0..100)
+            .map(|x| terminal.backend().buffer().cell((x, 0)).unwrap().symbol())
+            .collect();
+        assert!(row0.contains("impl +3 -1 · test +2 -1"), "{row0:?}");
+
+        let col_of = |needle: &str| {
+            let byte_idx = row0.find(needle).unwrap();
+            unicode_width::UnicodeWidthStr::width(&row0[..byte_idx]) as u16
+        };
+        assert_eq!(
+            app.click_target_at(col_of("✓"), 0),
+            Some(ClickTarget::ReviewOpenCi)
+        );
+        assert_eq!(
+            app.click_target_at(col_of("● 2"), 0),
+            Some(ClickTarget::ReviewOpenComments)
+        );
     }
 
     #[test]

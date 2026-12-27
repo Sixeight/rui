@@ -895,7 +895,7 @@ fn extract_ci_log_from_zip(bytes: &[u8]) -> Result<String> {
             if file.is_dir() {
                 return None;
             }
-            let name = file.name().to_string();
+            let name = file.name().ok()?.into_owned();
             if !name.ends_with(".txt") {
                 return None;
             }

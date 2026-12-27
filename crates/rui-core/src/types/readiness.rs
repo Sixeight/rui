@@ -667,4 +667,114 @@ mod tests {
         );
         assert_eq!(blocked.next_action, Some("fix checks"));
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn merge_status_strategy() -> impl Strategy<Value = Option<String>> {
+            prop_oneof![
+                Just(None),
+                Just(Some("CLEAN".to_string())),
+                Just(Some("DIRTY".to_string())),
+                Just(Some("BEHIND".to_string())),
+                Just(Some("BLOCKED".to_string())),
+                Just(Some("UNSTABLE".to_string())),
+                Just(Some("HAS_HOOKS".to_string())),
+                Just(Some("DRAFT".to_string())),
+                Just(Some("UNKNOWN".to_string())),
+            ]
+        }
+
+        fn state_strategy() -> impl Strategy<Value = PrState> {
+            prop_oneof![
+                Just(PrState::Open),
+                Just(PrState::Closed),
+                Just(PrState::Merged),
+            ]
+        }
+
+        fn checks_strategy() -> impl Strategy<Value = ChecksState> {
+            prop_oneof![
+                Just(ChecksState::Success),
+                Just(ChecksState::Failure),
+                Just(ChecksState::Pending),
+                Just(ChecksState::Unknown),
+            ]
+        }
+
+        proptest! {
+            #[test]
+            fn readiness_overview_summary_is_consistent_and_non_empty(
+                state in state_strategy(),
+                draft in any::<bool>(),
+                conflicting in any::<bool>(),
+                auto_merge in any::<bool>(),
+                status_hydrated in any::<bool>(),
+                checks_state in checks_strategy(),
+                unresolved_hydrated in any::<bool>(),
+                unresolved_count in 0u64..5,
+                merge_state_status in merge_status_strategy(),
+                is_author in any::<bool>(),
+            ) {
+                let mut pr = PullRequest::for_test("o", "r", 1);
+                pr.state = state;
+                pr.draft = draft;
+                pr.conflicting = conflicting;
+                pr.auto_merge_enabled = auto_merge;
+                pr.status_hydrated = status_hydrated;
+                pr.checks_state = checks_state;
+                pr.unresolved_threads_hydrated = unresolved_hydrated;
+                pr.unresolved_review_thread_count = unresolved_count;
+                pr.merge_state_status = merge_state_status.clone();
+                pr.is_author = is_author;
+
+                let readiness = PullRequestReadiness::from_pull_request(&pr);
+                let summary = readiness.overview_summary();
+
+                // Summary must always convey at least one status item.
+                prop_assert!(!summary.items.is_empty());
+
+                match state {
+                    PrState::Closed => {
+                        prop_assert_eq!(summary.items.len(), 1);
+                        prop_assert_eq!(summary.items[0].kind, ReadinessItemKind::Closed);
+                        prop_assert_eq!(summary.next_action, None);
+                    }
+                    PrState::Merged => {
+                        prop_assert_eq!(summary.items.len(), 1);
+                        prop_assert_eq!(summary.items[0].kind, ReadinessItemKind::Merged);
+                        prop_assert_eq!(summary.next_action, None);
+                    }
+                    PrState::Open => {
+                        let has_hard_blocker = draft
+                            || conflicting
+                            || merge_state_status.as_deref() == Some("DRAFT")
+                            || merge_state_status.as_deref() == Some("DIRTY")
+                            || (status_hydrated && checks_state != ChecksState::Success)
+                            || !status_hydrated
+                            || !unresolved_hydrated
+                            || unresolved_count > 0
+                            || merge_state_status.as_deref() != Some("CLEAN");
+                        if has_hard_blocker {
+                            prop_assert!(!readiness.is_ready());
+                            let has_ready_badge = summary
+                                .items
+                                .iter()
+                                .any(|item| item.kind == ReadinessItemKind::Ready);
+                            prop_assert!(!has_ready_badge, "blocked PR must not show Ready");
+                        } else if readiness.is_ready() {
+                            prop_assert_eq!(summary.items.len(), 1);
+                            let expected_kind = if auto_merge {
+                                ReadinessItemKind::AutoMerge
+                            } else {
+                                ReadinessItemKind::Ready
+                            };
+                            prop_assert_eq!(summary.items[0].kind, expected_kind);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

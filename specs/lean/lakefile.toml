@@ -1,0 +1,6 @@
+name = "rui_specs"
+version = "0.1.0"
+defaultTargets = ["RuiSpecs"]
+
+[[lean_lib]]
+name = "RuiSpecs"

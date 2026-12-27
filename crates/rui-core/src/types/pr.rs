@@ -1262,4 +1262,71 @@ mod pending_checks_tests {
         pr.check_runs.pop();
         assert!(!pr.has_only_pending_checks());
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn status_strategy() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just(String::new()),
+                Just("WAITING".to_string()),
+                Just("IN_PROGRESS".to_string()),
+                Just("QUEUED".to_string()),
+                Just("COMPLETED".to_string()),
+            ]
+        }
+
+        fn conclusion_strategy() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just(String::new()),
+                Just("FAILURE".to_string()),
+                Just("CANCELLED".to_string()),
+                Just("SUCCESS".to_string()),
+                Just("NEUTRAL".to_string()),
+                Just("SKIPPED".to_string()),
+            ]
+        }
+
+        fn check_run_for_state(state: ChecksState) -> impl Strategy<Value = CheckRun> {
+            (
+                status_strategy(),
+                conclusion_strategy(),
+                any::<bool>(),
+                any::<bool>(),
+            )
+                .prop_map(move |(status, conclusion, has_started, has_completed)| {
+                    CheckRun {
+                        name: "ci".to_string(),
+                        state,
+                        status,
+                        details_url: String::new(),
+                        conclusion,
+                        started_at: has_started.then(|| "2026-01-01T00:00:00Z".to_string()),
+                        completed_at: has_completed.then(|| "2026-01-01T00:05:00Z".to_string()),
+                        output_summary: String::new(),
+                    }
+                })
+        }
+
+        proptest! {
+            #[test]
+            fn check_run_sort_priority_respects_state_hierarchy(
+                failure in check_run_for_state(ChecksState::Failure),
+                pending in check_run_for_state(ChecksState::Pending),
+                unknown in check_run_for_state(ChecksState::Unknown),
+                success in check_run_for_state(ChecksState::Success),
+            ) {
+                let pf = failure.sort_priority();
+                let pp = pending.sort_priority();
+                let pu = unknown.sort_priority();
+                let ps = success.sort_priority();
+
+                prop_assert!(pf <= 7 && pp <= 7 && pu <= 7 && ps <= 7);
+                prop_assert!(pf < pp);
+                prop_assert!(pp < pu);
+                prop_assert!(pu < ps);
+            }
+        }
+    }
 }

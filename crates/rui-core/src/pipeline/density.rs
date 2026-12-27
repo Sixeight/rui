@@ -627,4 +627,84 @@ mod tests {
             file_signal(&renamed_only, 1, &MovedCodeMap::empty(), &subs, false).is_mechanical()
         );
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn annotated_line_strategy()
+        -> impl Strategy<Value = (AnnotatedLineKind, LineImportance, bool, bool)> {
+            let kind = prop_oneof![
+                Just(AnnotatedLineKind::Added),
+                Just(AnnotatedLineKind::Removed),
+                Just(AnnotatedLineKind::Context),
+                Just(AnnotatedLineKind::HunkHeader),
+            ];
+            let importance = prop_oneof![
+                Just(LineImportance::Critical),
+                Just(LineImportance::High),
+                Just(LineImportance::Medium),
+                Just(LineImportance::Low),
+                Just(LineImportance::Trivial),
+            ];
+            (kind, importance, any::<bool>(), any::<bool>())
+        }
+
+        proptest! {
+            #[test]
+            fn density_noise_and_hidden_runs_are_disjoint_and_in_bounds(
+                specs in prop::collection::vec(annotated_line_strategy(), 0..40),
+                expanded_starts in prop::collection::hash_set(0usize..40, 0..10),
+            ) {
+                let mut lines = Vec::with_capacity(specs.len());
+                let mut comment_map = HashMap::new();
+                for (idx, (kind, importance, is_sub, has_comment)) in specs.into_iter().enumerate() {
+                    let mut l = line(kind, importance, idx);
+                    l.is_substitution = is_sub;
+                    if has_comment {
+                        comment_map.insert(idx, vec![0]);
+                    }
+                    lines.push(l);
+                }
+                let annotated = AnnotatedDiff {
+                    lines,
+                    paired_blocks: Vec::new(),
+                    comment_map,
+                    pending_map: HashMap::new(),
+                    substitutions: Vec::new(),
+                };
+
+                prop_assert!(density_noise_runs(&annotated, DensityMode::Normal).is_empty());
+
+                let runs = density_noise_runs(&annotated, DensityMode::Signal);
+                let mut covered = vec![false; annotated.lines.len()];
+                for (&start, &len) in &runs {
+                    prop_assert!(len >= SIGNAL_MIN_RUN);
+                    prop_assert!(start + len <= annotated.lines.len());
+                    for slot in &mut covered[start..start + len] {
+                        prop_assert!(!*slot, "runs must be disjoint");
+                        *slot = true;
+                    }
+                    for pos in start..start + len {
+                        let l = &annotated.lines[pos];
+                        let has_disc = annotated.comment_map.contains_key(&l.diff_idx);
+                        prop_assert!(is_density_noise(DensityMode::Signal, l, has_disc));
+                    }
+                }
+
+                let expanded: HashSet<(usize, usize)> =
+                    expanded_starts.into_iter().map(|s| (0, s)).collect();
+                let hidden = density_hidden_runs(&annotated, DensityMode::Signal, 0, &expanded);
+                for (&start, &len) in &hidden {
+                    prop_assert_eq!(runs.get(&start), Some(&len));
+                    prop_assert!(!expanded.contains(&(0, start)));
+                }
+                for (&start, &len) in &runs {
+                    if !expanded.contains(&(0, start)) {
+                        prop_assert_eq!(hidden.get(&start), Some(&len));
+                    }
+                }
+            }
+        }
+    }
 }

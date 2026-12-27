@@ -1498,4 +1498,88 @@ mod tests {
         assert!(scoped.partner(1, 3).is_none());
         assert!(scoped.block(2, 4).is_none());
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn body_line_strategy() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just("let alpha_value = compute_result(input_a);".to_string()),
+                Just("let beta_value = transform_item(alpha_value);".to_string()),
+                Just("let gamma_value = finalize_output(beta_value);".to_string()),
+                Just("    let alpha_value = compute_result(input_a);".to_string()),
+                Just("return validate_response(gamma_value);".to_string()),
+                Just("short".to_string()),
+            ]
+        }
+
+        fn patch_from_lines(lines: &[(u8, String)]) -> String {
+            let mut out = String::from("@@ -1,1 +1,1 @@\n");
+            for (kind, text) in lines {
+                let prefix = match kind % 3 {
+                    0 => '-',
+                    1 => '+',
+                    _ => ' ',
+                };
+                out.push(prefix);
+                out.push_str(text);
+                out.push('\n');
+            }
+            out
+        }
+
+        proptest! {
+            #[test]
+            fn detect_moved_code_pairs_are_symmetric_and_in_bounds(
+                file0 in prop::collection::vec((0u8..3, body_line_strategy()), 1..14),
+                file1 in prop::collection::vec((0u8..3, body_line_strategy()), 1..14),
+                min_block in 1usize..=4,
+            ) {
+                let files = vec![
+                    DiffFile::from_patch("a.rs", &patch_from_lines(&file0), "modified"),
+                    DiffFile::from_patch("b.rs", &patch_from_lines(&file1), "modified"),
+                ];
+                let map = detect_moved_code(&files, min_block);
+
+                for ignore_ws in [false, true] {
+                    let active = map.for_whitespace_mode(ignore_ws);
+                    let hunks_per_file: Vec<Vec<DiffHunk>> = files
+                        .iter()
+                        .map(|f| {
+                            if ignore_ws {
+                                crate::types::filter_whitespace_hunks(&f.hunks)
+                            } else {
+                                f.hunks.clone()
+                            }
+                        })
+                        .collect();
+                    let walk_lens: Vec<usize> = hunks_per_file
+                        .iter()
+                        .map(|h| walk_diff(h).count())
+                        .collect();
+
+                    for &(file_idx, diff_idx) in &active.moved {
+                        prop_assert!(file_idx < files.len());
+                        prop_assert!(diff_idx < walk_lens[file_idx]);
+                        let partner = active.partner(file_idx, diff_idx);
+                        prop_assert!(partner.is_some());
+                        let p = partner.unwrap();
+                        prop_assert!(p.partner_file_index < files.len());
+                        prop_assert!(p.partner_diff_idx < walk_lens[p.partner_file_index]);
+                        prop_assert!(active.is_moved(p.partner_file_index, p.partner_diff_idx));
+                        let back = active.partner(p.partner_file_index, p.partner_diff_idx);
+                        prop_assert!(back.is_some());
+                        let back = back.unwrap();
+                        prop_assert_eq!(back.partner_file_index, file_idx);
+                        prop_assert_eq!(back.partner_diff_idx, diff_idx);
+                    }
+
+                    for &(f, idx) in active.pairs.keys() {
+                        prop_assert!(active.is_moved(f, idx));
+                    }
+                }
+            }
+        }
+    }
 }

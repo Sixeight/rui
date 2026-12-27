@@ -719,4 +719,229 @@ mod tests {
                 .all(|m| m.source != PrMutationSource::Checks)
         );
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        #[derive(Clone, Debug)]
+        enum Step {
+            LocalDraft(bool),
+            LocalAutoMerge(bool),
+            LocalRemove,
+            ListRefresh {
+                scope_idx: u8,
+                present: bool,
+                draft: bool,
+                auto_merge: bool,
+                newer_than_recorded: bool,
+                closed: bool,
+            },
+            ChecksHydrate {
+                draft: bool,
+                newer_than_recorded: bool,
+            },
+        }
+
+        fn scope_from_idx(idx: u8) -> PrListScope {
+            match idx % 3 {
+                0 => PrListScope::Involved,
+                1 => PrListScope::AllOpen,
+                _ => PrListScope::Mine,
+            }
+        }
+
+        fn step_strategy() -> impl Strategy<Value = Step> {
+            prop_oneof![
+                any::<bool>().prop_map(Step::LocalDraft),
+                any::<bool>().prop_map(Step::LocalAutoMerge),
+                Just(Step::LocalRemove),
+                (
+                    0u8..3,
+                    any::<bool>(),
+                    any::<bool>(),
+                    any::<bool>(),
+                    any::<bool>(),
+                    any::<bool>(),
+                )
+                    .prop_map(
+                        |(scope_idx, present, draft, auto_merge, newer_than_recorded, closed)| {
+                            Step::ListRefresh {
+                                scope_idx,
+                                present,
+                                draft,
+                                auto_merge,
+                                newer_than_recorded,
+                                closed,
+                            }
+                        },
+                    ),
+                (any::<bool>(), any::<bool>()).prop_map(|(draft, newer_than_recorded)| {
+                    Step::ChecksHydrate {
+                        draft,
+                        newer_than_recorded,
+                    }
+                }),
+            ]
+        }
+
+        proptest! {
+            #[test]
+            fn pr_mutation_reconciliation_invariants_hold_under_arbitrary_sequences(
+                steps in prop::collection::vec(step_strategy(), 1..40),
+            ) {
+                let key = ("owner".to_string(), "repo".to_string(), 1u64);
+                let mut mutations: Vec<PrMutation> = Vec::new();
+
+                for step in steps {
+                    match step {
+                        Step::LocalDraft(draft) => {
+                            record_pr_mutation(&mut mutations, &key, PrMutationChange::Draft(draft));
+                        }
+                        Step::LocalAutoMerge(enabled) => {
+                            record_pr_mutation(
+                                &mut mutations,
+                                &key,
+                                PrMutationChange::AutoMerge(enabled),
+                            );
+                        }
+                        Step::LocalRemove => {
+                            record_pr_mutation(&mut mutations, &key, PrMutationChange::Removed);
+                        }
+                        Step::ListRefresh {
+                            scope_idx,
+                            present,
+                            draft,
+                            auto_merge,
+                            newer_than_recorded,
+                            closed,
+                        } => {
+                            let scope = scope_from_idx(scope_idx);
+                            let mut prs = Vec::new();
+                            if present {
+                                let mut pr = PullRequest::for_test("owner", "repo", 1);
+                                pr.draft = draft;
+                                pr.auto_merge_enabled = auto_merge;
+                                pr.state = if closed {
+                                    crate::types::PrState::Closed
+                                } else {
+                                    crate::types::PrState::Open
+                                };
+                                pr.updated_at = if newer_than_recorded {
+                                    "2999-01-01T00:00:00Z".to_string()
+                                } else {
+                                    "2000-01-01T00:00:00Z".to_string()
+                                };
+                                prs.push(pr);
+                            }
+                            let other_owner = PullRequest::for_test("other", "repo", 1);
+                            let other_repo = PullRequest::for_test("owner", "other", 1);
+                            prs.push(other_owner.clone());
+                            prs.push(other_repo.clone());
+
+                            let had_non_removed_for_scope = mutations.iter().any(|m| {
+                                m.key == key
+                                    && m.source == PrMutationSource::List(scope)
+                                    && !m.removed
+                            });
+                            let had_removed_for_scope = mutations.iter().any(|m| {
+                                m.key == key
+                                    && m.source == PrMutationSource::List(scope)
+                                    && m.removed
+                            });
+
+                            reconcile_pr_mutations(&prs, &mut mutations, "owner", "repo", scope);
+
+                            // Invariant 1: No empty mutations remain after reconciliation.
+                            for m in &mutations {
+                                prop_assert!(
+                                    m.removed
+                                        || m.draft.is_some()
+                                        || m.auto_merge_enabled.is_some()
+                                        || m.labels.is_some()
+                                );
+                            }
+
+                            // Invariant 2: AllOpen absence retires Checks mutations for that PR.
+                            if scope == PrListScope::AllOpen && !present {
+                                let no_checks = mutations
+                                    .iter()
+                                    .all(|m| !(m.key == key && m.source == PrMutationSource::Checks));
+                                prop_assert!(no_checks, "Checks mutation leaked after AllOpen absence");
+                            }
+
+                            let mut applied = prs.clone();
+                            apply_pr_mutations(
+                                &mut applied,
+                                &mutations,
+                                PrMutationSource::List(scope),
+                            );
+
+                            // Invariant 3: apply_pr_mutations is idempotent.
+                            let mut applied_twice = applied.clone();
+                            apply_pr_mutations(
+                                &mut applied_twice,
+                                &mutations,
+                                PrMutationSource::List(scope),
+                            );
+                            prop_assert_eq!(applied.len(), applied_twice.len());
+                            for (a, b) in applied.iter().zip(applied_twice.iter()) {
+                                prop_assert_eq!(
+                                    (&a.owner, &a.repo, a.number, a.draft, a.auto_merge_enabled),
+                                    (&b.owner, &b.repo, b.number, b.draft, b.auto_merge_enabled)
+                                );
+                            }
+
+                            // Invariant 4: Other repositories are never modified or removed.
+                            prop_assert!(applied.iter().any(|p| p.owner == "other" && p.repo == "repo" && p.number == 1));
+                            prop_assert!(applied.iter().any(|p| p.owner == "owner" && p.repo == "other" && p.number == 1));
+
+                            // Invariant 5: Fresh external updates are not masked by non-removed local mutations.
+                            if present && newer_than_recorded && had_non_removed_for_scope && !had_removed_for_scope {
+                                let target = applied.iter().find(|p| p.owner == "owner" && p.repo == "repo" && p.number == 1);
+                                prop_assert!(target.is_some());
+                                let target = target.unwrap();
+                                prop_assert_eq!(target.draft, draft);
+                                prop_assert_eq!(target.auto_merge_enabled, auto_merge);
+                            }
+                        }
+                        Step::ChecksHydrate {
+                            draft,
+                            newer_than_recorded,
+                        } => {
+                            let mut pr = PullRequest::for_test("owner", "repo", 1);
+                            pr.draft = draft;
+                            pr.head_oid = "head1".to_string();
+                            pr.updated_at = if newer_than_recorded {
+                                "2999-01-01T00:00:00Z".to_string()
+                            } else {
+                                "2000-01-01T00:00:00Z".to_string()
+                            };
+                            let mut prs = vec![pr];
+                            let keys = HashSet::from([(
+                                "owner".to_string(),
+                                "repo".to_string(),
+                                1u64,
+                                "head1".to_string(),
+                            )]);
+                            reconcile_pr_draft_checks(&mut prs, &mut mutations, &keys);
+
+                            // No empty mutations remain.
+                            for m in &mutations {
+                                prop_assert!(
+                                    m.removed
+                                        || m.draft.is_some()
+                                        || m.auto_merge_enabled.is_some()
+                                        || m.labels.is_some()
+                                );
+                            }
+                            if newer_than_recorded {
+                                prop_assert_eq!(prs[0].draft, draft);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

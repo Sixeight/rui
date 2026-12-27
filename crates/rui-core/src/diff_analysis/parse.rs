@@ -716,4 +716,109 @@ mod tests {
         assert_eq!(file.max_new_line, 0);
         assert_eq!(file.max_line(), 0);
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn parse_hunk_header_and_counts_roundtrip(
+                old_start in 0u64..100_000,
+                old_count in 0usize..10_000,
+                new_start in 0u64..100_000,
+                new_count in 0usize..10_000,
+            ) {
+                let header = format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@ fn f()");
+                prop_assert_eq!(parse_hunk_header(&header), Some((old_start, new_start)));
+                prop_assert_eq!(parse_hunk_counts(&header), Some((old_count, new_count)));
+            }
+
+            #[test]
+            fn from_patch_never_panics_and_counts_match_hunks(
+                patch in prop::collection::vec(
+                    prop_oneof![
+                        Just("@@ -1,2 +1,2 @@".to_string()),
+                        Just("\\ No newline at end of file".to_string()),
+                        "[-+ ][a-zA-Z0-9_\t\x00-\x1f]{0,24}",
+                    ],
+                    0..40,
+                ),
+            ) {
+                let joined = patch.join("\n");
+                let file = DiffFile::from_patch("src/lib.rs", &joined, "modified");
+
+                let mut added = 0usize;
+                let mut removed = 0usize;
+                for hunk in &file.hunks {
+                    prop_assert!(!hunk.header.contains('\t'));
+                    for line in &hunk.lines {
+                        let text = match line {
+                            DiffLine::Added(s) => {
+                                added += 1;
+                                s
+                            }
+                            DiffLine::Removed(s) => {
+                                removed += 1;
+                                s
+                            }
+                            DiffLine::Context(s) | DiffLine::Header(s) => s,
+                        };
+                        prop_assert!(!text.contains('\t'));
+                        prop_assert!(!text.chars().any(char::is_control));
+                    }
+                }
+                prop_assert_eq!(file.added, added);
+                prop_assert_eq!(file.removed, removed);
+                prop_assert_eq!(file.change_count(), added + removed);
+            }
+
+            #[test]
+            fn filter_whitespace_hunks_is_idempotent_on_canonical_hunks_and_monotone(
+                blocks in prop::collection::vec(
+                    (
+                        prop::collection::vec("[a-zA-Z0-9_ \t]{0,16}", 0..4),
+                        prop::collection::vec("[a-zA-Z0-9_ \t]{0,16}", 0..4),
+                        "[a-zA-Z0-9_ ]{0,16}",
+                    ),
+                    1..5,
+                ),
+            ) {
+                let mut lines = Vec::new();
+                for (removed, added, ctx) in blocks {
+                    for r in removed {
+                        lines.push(DiffLine::Removed(r));
+                    }
+                    for a in added {
+                        lines.push(DiffLine::Added(a));
+                    }
+                    lines.push(DiffLine::Context(ctx));
+                }
+                let hunks = vec![DiffHunk {
+                    header: format!("@@ -1,{} +1,{} @@", lines.len(), lines.len()),
+                    lines,
+                }];
+
+                let before_changes: usize = hunks
+                    .iter()
+                    .map(|h| {
+                        let (a, r) = hunk_change_counts(h);
+                        a + r
+                    })
+                    .sum();
+
+                let once = filter_whitespace_hunks(&hunks);
+                let mut after_changes = 0usize;
+                for h in &once {
+                    let (a, r) = hunk_change_counts(h);
+                    prop_assert!(a + r > 0, "filtered hunks must remain non-empty");
+                    after_changes += a + r;
+                }
+                prop_assert!(after_changes <= before_changes);
+
+                let twice = filter_whitespace_hunks(&once);
+                prop_assert_eq!(once, twice);
+            }
+        }
+    }
 }

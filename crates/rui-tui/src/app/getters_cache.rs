@@ -1426,4 +1426,114 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(weak.upgrade().is_none());
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        #[derive(Clone, Debug)]
+        enum CacheStep {
+            BumpFileVersion,
+            BumpCommentsVersion,
+            BumpCiVersion,
+            ToggleWhitespace,
+            ToggleShowComments,
+            ToggleHideResolved,
+            ToggleReviewMode,
+            ToggleAdaptiveContext,
+            ReadOrPopulate,
+        }
+
+        fn cache_step_strategy() -> impl Strategy<Value = CacheStep> {
+            prop_oneof![
+                Just(CacheStep::BumpFileVersion),
+                Just(CacheStep::BumpCommentsVersion),
+                Just(CacheStep::BumpCiVersion),
+                Just(CacheStep::ToggleWhitespace),
+                Just(CacheStep::ToggleShowComments),
+                Just(CacheStep::ToggleHideResolved),
+                Just(CacheStep::ToggleReviewMode),
+                Just(CacheStep::ToggleAdaptiveContext),
+                Just(CacheStep::ReadOrPopulate),
+            ]
+        }
+
+        fn state_tag(app: &App) -> usize {
+            (app.file_version * 1_000_000)
+                + (app.comments_version * 10_000)
+                + (app.ci_version * 100)
+                + (usize::from(app.diff_ignore_whitespace) << 4)
+                + (usize::from(app.show_line_comments) << 3)
+                + (usize::from(app.hide_resolved_comments) << 2)
+                + (usize::from(app.review.reviewing) << 1)
+                + usize::from(app.adaptive_context)
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(48))]
+
+            #[test]
+            fn annotated_diff_cache_never_returns_stale_entry_across_version_and_flag_mutations(
+                steps in prop::collection::vec(cache_step_strategy(), 1..40),
+            ) {
+                let mut app = App::new_test(test_local_repo());
+                for step in steps {
+                    match step {
+                        CacheStep::BumpFileVersion => app.file_version += 1,
+                        CacheStep::BumpCommentsVersion => app.comments_version += 1,
+                        CacheStep::BumpCiVersion => app.ci_version += 1,
+                        CacheStep::ToggleWhitespace => {
+                            app.diff_ignore_whitespace = !app.diff_ignore_whitespace;
+                        }
+                        CacheStep::ToggleShowComments => {
+                            app.show_line_comments = !app.show_line_comments;
+                        }
+                        CacheStep::ToggleHideResolved => {
+                            app.hide_resolved_comments = !app.hide_resolved_comments;
+                        }
+                        CacheStep::ToggleReviewMode => {
+                            app.review.reviewing = !app.review.reviewing;
+                        }
+                        CacheStep::ToggleAdaptiveContext => {
+                            app.adaptive_context = !app.adaptive_context;
+                        }
+                        CacheStep::ReadOrPopulate => {
+                            let expected_tag = state_tag(&app);
+                            if let Some(cached) = app.get_cached_annotated_diff(
+                                0,
+                                app.diff_ignore_whitespace,
+                                app.show_line_comments,
+                                app.hide_resolved_comments,
+                                app.review.reviewing,
+                                app.adaptive_context,
+                            ) {
+                                let expected = [expected_tag];
+                                prop_assert_eq!(
+                                    cached.comment_map.get(&0).map(Vec::as_slice),
+                                    Some(expected.as_slice())
+                                );
+                            } else {
+                                let fresh = Arc::new(AnnotatedDiff {
+                                    lines: Vec::new(),
+                                    paired_blocks: Vec::new(),
+                                    comment_map: HashMap::from([(0, vec![expected_tag])]),
+                                    pending_map: HashMap::new(),
+                                    substitutions: Vec::new(),
+                                });
+                                app.set_cached_annotated_diff(
+                                    0,
+                                    app.diff_ignore_whitespace,
+                                    app.show_line_comments,
+                                    app.hide_resolved_comments,
+                                    app.review.reviewing,
+                                    app.adaptive_context,
+                                    fresh,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

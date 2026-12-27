@@ -19,6 +19,7 @@ Tests are inline in each module under `#[cfg(test)]`.
 - `cargo run -- --local`: run in local diff mode for the current Git repository
 - `cargo clippy`: lint the code
 - `cargo fmt -- --check`: verify formatting
+- `make pbt` / `make tla` / `make lean` / `make verify`: run property-based tests, TLA+ TLC model checks (`specs/tla/`), and Lean 4 proofs (`specs/lean/`)
 - `cargo install --path .`: update the global `rui` binary after finishing changes
 
 Use `cargo test --no-run` as a quick compile check when full execution is unnecessary.

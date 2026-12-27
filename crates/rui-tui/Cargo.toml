@@ -41,3 +41,4 @@ rui-tree-sitter = { path = "../rui-tree-sitter" }
 rui-core = { path = "../rui-core", features = ["test-support"] }
 mat = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+proptest.workspace = true

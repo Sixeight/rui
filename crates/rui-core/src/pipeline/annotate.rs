@@ -584,16 +584,7 @@ pub fn annotate_diff_with_test_flag(
     let file_ci_annotations = ci_map.and_then(|map| map.get(file_path));
     let lookup_ci = |line_no: Option<u64>| -> Vec<CiAnnotation> {
         match (file_ci_annotations, line_no) {
-            (Some(anns), Some(n)) => {
-                // Annotations are sorted by start_line (see build_annotation_map).
-                // Skip annotations whose end_line < n, then take while start_line <= n.
-                let start = anns.partition_point(|a| a.end_line < n);
-                anns[start..]
-                    .iter()
-                    .take_while(|a| a.start_line <= n)
-                    .cloned()
-                    .collect()
-            }
+            (Some(anns), Some(n)) => crate::pipeline::ci::lookup_ci_annotations(anns, n),
             _ => Vec::new(),
         }
     };
@@ -2589,14 +2580,7 @@ mod tests {
                 if let Some(n) = line.new_line {
                     let expected = map
                         .and_then(|map| map.get("sample.rs"))
-                        .map(|anns| {
-                            let start = anns.partition_point(|a| a.end_line < n);
-                            anns[start..]
-                                .iter()
-                                .take_while(|a| a.start_line <= n)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                        })
+                        .map(|anns| crate::pipeline::ci::lookup_ci_annotations(anns, n))
                         .unwrap_or_default();
                     assert_eq!(
                         format!("{:?}", line.ci_annotations),

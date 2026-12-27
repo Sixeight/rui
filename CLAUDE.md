@@ -28,7 +28,7 @@ Only non-obvious constraints that are not immediately clear from reading the dir
 
 - **Modules under `crates/rui-core/src/pipeline/` are not a uniform chain of stages.** `DefaultAnnotationPipeline::default` only registers `AnnotateStage` plus the two order-independent analyze stages (`AdaptiveContextStage`, `BreadcrumbStage`). `preprocess` is called directly by callers, `tokenize`/`substitution` run inside annotate, `ci` is injected externally as `ci_map`, and `lockfile` runs during parsing in `DiffFile::from_patch`.
 - The real ordering invariant is **`diff_idx` identity**. Because the whitespace filter renumbers lines, `moved_code` must be computed under the same whitespace mode, and cache keys must include `ignore_whitespace` (`crates/rui-tui/src/app/getters_cache.rs`).
-- `lookup_ci` (`crates/rui-core/src/pipeline/annotate.rs`) uses `partition_point` assuming `CiAnnotationMap` is sorted by `start_line`. Building the map by hand instead of via `build_annotation_map` silently drops CI annotations.
+- `lookup_ci_annotations` (`crates/rui-core/src/pipeline/ci.rs`, called from `crates/rui-core/src/pipeline/annotate.rs`) uses `partition_point` assuming `CiAnnotationMap` is sorted by `start_line`. Building the map by hand instead of via `build_annotation_map` silently drops CI annotations.
 - `comment_map` uses `usize::MAX` as the key for file-level comments (`crates/rui-core/src/pipeline/annotate.rs`). Do not assume keys are line indices.
 - Breadcrumbs read actual files from the worktree and are **silently skipped** when `worktree_path` is absent (`BreadcrumbStage` → `local::read_file_content`). Language detection dispatches by extension (`rs`/`ts`/`tsx`/`js`/`jsx`/`mjs`/`cjs`/`go`/`py`), and `.tsx` uses the TypeScript grammar.
 

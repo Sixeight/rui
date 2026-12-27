@@ -213,4 +213,51 @@ mod tests {
         let reloaded = SessionStore::load_from_with_legacy(&state, Some(&legacy));
         assert_eq!(reloaded.get("owner/a#2").unwrap().scroll, 77);
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(48))]
+
+            #[test]
+            fn session_store_concurrent_merge_preserves_disjoint_keys_and_latest_writes(
+                ops in prop::collection::vec(
+                    (any::<bool>(), 0u8..8, 0usize..500),
+                    1..25,
+                ),
+            ) {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("session.json");
+
+                let mut proc_a = SessionStore::load_from(&path);
+                let mut proc_b = SessionStore::load_from(&path);
+                let mut expected_on_disk: HashMap<String, usize> = HashMap::new();
+
+                for (is_a, key_id, scroll) in ops {
+                    let key = format!("owner/repo#{key_id}");
+                    if is_a {
+                        proc_a.upsert(key, session(scroll));
+                        proc_a.save_to(&path);
+                        for (k, v) in &proc_a.sessions {
+                            expected_on_disk.insert(k.clone(), v.scroll);
+                        }
+                    } else {
+                        proc_b.upsert(key, session(scroll));
+                        proc_b.save_to(&path);
+                        for (k, v) in &proc_b.sessions {
+                            expected_on_disk.insert(k.clone(), v.scroll);
+                        }
+                    }
+                }
+
+                let on_disk = SessionStore::load_from(&path);
+                prop_assert_eq!(on_disk.sessions.len(), expected_on_disk.len());
+                for (k, expected_scroll) in expected_on_disk {
+                    prop_assert_eq!(on_disk.get(&k).map(|s| s.scroll), Some(expected_scroll));
+                }
+            }
+        }
+    }
 }

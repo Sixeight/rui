@@ -411,4 +411,123 @@ mod tests {
 
         assert_eq!(restored, groups);
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            Create(String),
+            Assign(u64, Option<String>),
+            Rename(String, String),
+            Remove(String),
+            MoveBy(String, isize),
+            ToggleCollapsed(String),
+            Retain(Vec<u64>),
+            UnassignClosed(Vec<u64>),
+        }
+
+        fn name_strategy() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just(LATER_GROUP.to_string()),
+                Just("later".to_string()),
+                Just("Ungrouped".to_string()),
+                Just("Alpha".to_string()),
+                Just("alpha".to_string()),
+                Just("Beta".to_string()),
+                Just("Gamma".to_string()),
+                Just("  padded  ".to_string()),
+            ]
+        }
+
+        fn op_strategy() -> impl Strategy<Value = Op> {
+            prop_oneof![
+                name_strategy().prop_map(Op::Create),
+                (1u64..=8, prop::option::of(name_strategy())).prop_map(|(n, g)| Op::Assign(n, g)),
+                (name_strategy(), name_strategy()).prop_map(|(a, b)| Op::Rename(a, b)),
+                name_strategy().prop_map(Op::Remove),
+                (name_strategy(), -5isize..=5).prop_map(|(n, d)| Op::MoveBy(n, d)),
+                name_strategy().prop_map(Op::ToggleCollapsed),
+                prop::collection::vec(1u64..=8, 0..6).prop_map(Op::Retain),
+                prop::collection::vec(1u64..=8, 0..6).prop_map(Op::UnassignClosed),
+            ]
+        }
+
+        proptest! {
+            #[test]
+            fn pr_groups_state_machine_preserves_invariants(
+                ops in prop::collection::vec(op_strategy(), 1..50),
+            ) {
+                let mut groups = PrGroups::default();
+
+                for op in ops {
+                    match op {
+                        Op::Create(name) => {
+                            let _ = groups.create(&name);
+                        }
+                        Op::Assign(num, group) => {
+                            let _ = groups.assign(num, group.as_deref());
+                        }
+                        Op::Rename(from, to) => {
+                            let res = groups.rename(&from, &to);
+                            if from == LATER_GROUP || to == LATER_GROUP {
+                                prop_assert!(res.is_err());
+                            }
+                        }
+                        Op::Remove(name) => {
+                            let res = groups.remove(&name);
+                            if name == LATER_GROUP {
+                                prop_assert!(res.is_err());
+                            }
+                        }
+                        Op::MoveBy(name, delta) => {
+                            groups.move_by(&name, delta);
+                        }
+                        Op::ToggleCollapsed(name) => {
+                            let before = groups.is_collapsed(&name);
+                            let after = groups.toggle_collapsed(&name);
+                            prop_assert_eq!(after, !before);
+                        }
+                        Op::Retain(active) => {
+                            let set: HashSet<u64> = active.into_iter().collect();
+                            groups.retain(&set);
+                            for num in groups.assigned_numbers() {
+                                prop_assert!(set.contains(&num));
+                            }
+                        }
+                        Op::UnassignClosed(closed) => {
+                            let set: HashSet<u64> = closed.into_iter().collect();
+                            groups.unassign_closed(&set);
+                            for num in groups.assigned_numbers() {
+                                prop_assert!(!set.contains(&num));
+                            }
+                        }
+                    }
+
+                    // Invariant 1: Case-insensitive unique group names.
+                    let lowered: HashSet<String> =
+                        groups.names().iter().map(|s| s.to_lowercase()).collect();
+                    prop_assert_eq!(lowered.len(), groups.names().len());
+
+                    // Invariant 2: Every assignment points to an existing group and matches section_rank.
+                    for num in 1u64..=8 {
+                        match groups.group_of(num) {
+                            None => prop_assert_eq!(groups.section_rank(num), 0),
+                            Some(name) => {
+                                let rank = groups.section_rank(num);
+                                prop_assert!(rank >= 1 && rank <= groups.names().len());
+                                prop_assert_eq!(groups.names()[rank - 1].as_str(), name);
+                            }
+                        }
+                    }
+                }
+
+                // Invariant 3: JSON roundtrip preserves exact state.
+                let json = serde_json::to_string(&groups).unwrap();
+                let restored: PrGroups = serde_json::from_str(&json).unwrap();
+                prop_assert_eq!(restored, groups);
+            }
+        }
+    }
 }

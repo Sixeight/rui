@@ -62,6 +62,7 @@ ansi-to-tui = "7"
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 time = { version = "0.3.54", features = ["local-offset", "formatting", "parsing"] }
 libc = "0.2"
+proptest = "1"
 
 
 [features]

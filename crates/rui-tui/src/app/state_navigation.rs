@@ -144,10 +144,12 @@ impl App {
         match self.pr_panel_view {
             PrPanelView::Conversation => FileListNavItem::Conversation,
             PrPanelView::Activity => FileListNavItem::File(self.diff_file_index),
-            PrPanelView::None => self.focused_dir.as_ref().map_or_else(
-                || FileListNavItem::File(self.diff_file_index),
-                |dir| FileListNavItem::Directory(dir.clone()),
-            ),
+            PrPanelView::None => self
+                .focused_dir
+                .as_ref()
+                .map_or(FileListNavItem::File(self.diff_file_index), |dir| {
+                    FileListNavItem::Directory(dir.clone())
+                }),
         }
     }
 

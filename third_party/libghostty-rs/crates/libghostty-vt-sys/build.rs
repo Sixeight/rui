@@ -6,6 +6,10 @@ use std::process::Command;
 const GHOSTTY_REPO: &str = "https://github.com/ghostty-org/ghostty.git";
 const GHOSTTY_COMMIT: &str = "0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec";
 
+/// File name written into a `LIBGHOSTTY_VT_SYS_PREBUILT_DIR` cache once its
+/// library and header artifacts have been copied completely.
+const PREBUILT_STAMP_FILE: &str = ".libghostty-vt-prebuilt-stamp";
+
 /// File name of the static archive on Windows. Ghostty installs it under this
 /// name for every Windows ABI so it does not collide with `ghostty-vt.lib`,
 /// the import library for `ghostty-vt.dll`. Validation and link emission must
@@ -88,6 +92,7 @@ fn main() {
 
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_SYS_CPU");
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_SYS_OPTIMIZE");
+    println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_SYS_PREBUILT_DIR");
     println!("cargo:rerun-if-env-changed=GHOSTTY_SOURCE_DIR");
     println!("cargo:rerun-if-env-changed=GHOSTTY_ZIG_SYSTEM_DIR");
     println!("cargo:rerun-if-env-changed=ZIG");
@@ -95,14 +100,23 @@ fn main() {
     println!("cargo:rerun-if-env-changed=HOST");
     println!("cargo:rerun-if-env-changed=DEBUG");
     println!("cargo:rerun-if-env-changed=OPT_LEVEL");
-    println!("cargo:rerun-if-changed=crates/libghostty-vt-sys/build.rs");
+    println!("cargo:rerun-if-changed=build.rs");
 
     // An explicit source override should stay authoritative even when the
-    // pkg-config feature is enabled, so local Ghostty checkouts remain easy to
-    // test against.
+    // pkg-config feature or prebuilt cache is enabled, so local Ghostty
+    // checkouts remain easy to test against.
     if env::var_os("GHOSTTY_SOURCE_DIR").is_some() {
         build_vendored(link_mode, &target);
         return;
+    }
+
+    if let Some(prebuilt_dir) = prebuilt_cache_dir() {
+        let optimize = zig_optimize_mode();
+        let cpu = zig_cpu_model();
+        let stamp = prebuilt_stamp(link_mode, &target, optimize, &cpu);
+        if try_prebuilt(&prebuilt_dir, link_mode, &target, &stamp) {
+            return;
+        }
     }
 
     // When the pkg-config feature is enabled, prefer an installed library over
@@ -138,23 +152,11 @@ fn build_vendored(link_mode: LinkMode, target: &str) {
 
     // Build libghostty-vt via zig.
     let install_prefix = out_dir.join("ghostty-install");
-    // Tell the gen-bindings tool, a binary of this crate, which headers
-    // this exact build installed. Cargo keeps one build output per feature
-    // set and profile, and ones from before a pin bump still hold the old
-    // headers, so scanning the target directory can find stale ones.
-    println!(
-        "cargo:rustc-env=LIBGHOSTTY_VT_SYS_INCLUDE_DIR={}",
-        install_prefix.join("include").display()
-    );
     let zig_cache_dir = out_dir.join("zig-cache");
     let zig_global_cache_dir = out_dir.join("zig-global-cache");
 
     let optimize = zig_optimize_mode();
-    let cpu = env::var("LIBGHOSTTY_VT_SYS_CPU").unwrap_or_else(|_| "baseline".to_owned());
-    assert!(
-        !cpu.is_empty(),
-        "LIBGHOSTTY_VT_SYS_CPU must not be empty when set"
-    );
+    let cpu = zig_cpu_model();
 
     // iOS builds go through ghostty's emit-xcframework path instead of a flat
     // `-Dtarget=<ios> --sysroot=<sdk>` invocation. The flat build breaks down
@@ -261,23 +263,8 @@ fn build_vendored(link_mode: LinkMode, target: &str) {
         warn_unused_xcframework(&lib_dir);
     }
 
-    let has_requested_library = search_dirs.iter().any(|dir| {
-        std::fs::read_dir(dir)
-            .unwrap_or_else(|error| panic!("failed to read {}: {error}", dir.display()))
-            .any(|entry| {
-                let entry = entry.unwrap_or_else(|error| {
-                    panic!("failed to read entry from {}: {error}", dir.display())
-                });
-                let file_name = entry.file_name();
-                let Some(file_name) = file_name.to_str() else {
-                    return false;
-                };
-
-                link_mode.matches_library(target, file_name)
-            })
-    });
     assert!(
-        has_requested_library,
+        has_matching_library(link_mode, target, &search_dirs),
         "expected libghostty-vt {} in one of {:?}",
         link_mode.artifact_kind(),
         search_dirs
@@ -288,8 +275,160 @@ fn build_vendored(link_mode: LinkMode, target: &str) {
         include_dir.join("ghostty").join("vt.h").display()
     );
 
-    for dir in &search_dirs {
-        println!("cargo:rustc-link-search=native={}", dir.display());
+    if env::var_os("GHOSTTY_SOURCE_DIR").is_none()
+        && let Some(prebuilt_dir) = prebuilt_cache_dir()
+    {
+        let stamp = prebuilt_stamp(link_mode, target, optimize, &cpu);
+        save_prebuilt(&install_prefix, &prebuilt_dir, link_mode, target, &stamp);
+    }
+
+    emit_prefix_link_metadata(&install_prefix, link_mode, target);
+}
+
+fn prebuilt_cache_dir() -> Option<PathBuf> {
+    let dir = env::var_os("LIBGHOSTTY_VT_SYS_PREBUILT_DIR")?;
+    if dir.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(dir))
+}
+
+fn zig_cpu_model() -> String {
+    let cpu = env::var("LIBGHOSTTY_VT_SYS_CPU").unwrap_or_else(|_| "baseline".to_owned());
+    assert!(
+        !cpu.is_empty(),
+        "LIBGHOSTTY_VT_SYS_CPU must not be empty when set"
+    );
+    cpu
+}
+
+fn prebuilt_stamp(link_mode: LinkMode, target: &str, optimize: &str, cpu: &str) -> String {
+    format!(
+        "commit={GHOSTTY_COMMIT}\ntarget={target}\noptimize={optimize}\ncpu={cpu}\nmode={}\n",
+        link_mode.artifact_kind()
+    )
+}
+
+fn has_matching_library(link_mode: LinkMode, target: &str, search_dirs: &[PathBuf]) -> bool {
+    search_dirs.iter().any(|dir| {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        entries.filter_map(Result::ok).any(|entry| {
+            let file_name = entry.file_name();
+            let Some(file_name) = file_name.to_str() else {
+                return false;
+            };
+
+            link_mode.matches_library(target, file_name)
+        })
+    })
+}
+
+fn is_valid_prebuilt(
+    prebuilt_dir: &Path,
+    link_mode: LinkMode,
+    target: &str,
+    expected_stamp: &str,
+) -> bool {
+    let stamp_path = prebuilt_dir.join(PREBUILT_STAMP_FILE);
+    let Ok(existing_stamp) = std::fs::read_to_string(&stamp_path) else {
+        return false;
+    };
+    if existing_stamp != expected_stamp {
+        return false;
+    }
+
+    let include_dir = prebuilt_dir.join("include");
+    if !include_dir.join("ghostty").join("vt.h").exists() {
+        return false;
+    }
+
+    let search_dirs = library_search_dirs(target, prebuilt_dir);
+    has_matching_library(link_mode, target, &search_dirs)
+}
+
+fn try_prebuilt(
+    prebuilt_dir: &Path,
+    link_mode: LinkMode,
+    target: &str,
+    expected_stamp: &str,
+) -> bool {
+    if !is_valid_prebuilt(prebuilt_dir, link_mode, target, expected_stamp) {
+        return false;
+    }
+    emit_prefix_link_metadata(prebuilt_dir, link_mode, target);
+    true
+}
+
+fn save_prebuilt(
+    install_prefix: &Path,
+    prebuilt_dir: &Path,
+    link_mode: LinkMode,
+    target: &str,
+    stamp: &str,
+) {
+    let stamp_path = prebuilt_dir.join(PREBUILT_STAMP_FILE);
+    let _ = std::fs::remove_file(&stamp_path);
+
+    for src_dir in library_search_dirs(target, install_prefix) {
+        if !src_dir.is_dir() {
+            continue;
+        }
+        let rel = src_dir
+            .strip_prefix(install_prefix)
+            .expect("library search dir must live under install_prefix");
+        let dst_dir = prebuilt_dir.join(rel);
+        std::fs::create_dir_all(&dst_dir)
+            .unwrap_or_else(|error| panic!("failed to create {}: {error}", dst_dir.display()));
+
+        let entries = std::fs::read_dir(&src_dir)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", src_dir.display()));
+        for entry in entries {
+            let entry = entry.unwrap_or_else(|error| {
+                panic!("failed to read entry in {}: {error}", src_dir.display())
+            });
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
+                continue;
+            };
+            if !link_mode.matches_library(target, name_str) {
+                continue;
+            }
+            let from = entry.path();
+            let to = dst_dir.join(&file_name);
+            std::fs::copy(&from, &to).unwrap_or_else(|error| {
+                panic!(
+                    "failed to copy {} -> {}: {error}",
+                    from.display(),
+                    to.display()
+                )
+            });
+        }
+    }
+
+    copy_dir_all(
+        &install_prefix.join("include"),
+        &prebuilt_dir.join("include"),
+    );
+    std::fs::write(&stamp_path, stamp)
+        .unwrap_or_else(|error| panic!("failed to write {}: {error}", stamp_path.display()));
+}
+
+fn emit_prefix_link_metadata(prefix: &Path, link_mode: LinkMode, target: &str) {
+    let include_dir = prefix.join("include");
+    // Tell the gen-bindings tool, a binary of this crate, which headers
+    // this exact build installed. Cargo keeps one build output per feature
+    // set and profile, and ones from before a pin bump still hold the old
+    // headers, so scanning the target directory can find stale ones.
+    println!(
+        "cargo:rustc-env=LIBGHOSTTY_VT_SYS_INCLUDE_DIR={}",
+        include_dir.display()
+    );
+    for dir in library_search_dirs(target, prefix) {
+        if dir.is_dir() {
+            println!("cargo:rustc-link-search=native={}", dir.display());
+        }
     }
     match link_mode {
         LinkMode::Dynamic => println!("cargo:rustc-link-lib=dylib=ghostty-vt"),
@@ -579,4 +718,77 @@ fn zig_target(target: &str) -> String {
         other => panic!("unsupported Rust target for vendored build: {other}"),
     };
     value.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!(
+            "libghostty-vt-sys-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn save_and_validate_prebuilt_copies_only_matching_static_archive_and_headers() {
+        let root = unique_temp_dir("prebuilt-roundtrip");
+        let install_prefix = root.join("install");
+        let prebuilt_dir = root.join("prebuilt");
+
+        std::fs::create_dir_all(install_prefix.join("lib")).unwrap();
+        std::fs::create_dir_all(install_prefix.join("include/ghostty")).unwrap();
+        std::fs::write(install_prefix.join("lib/libghostty-vt.a"), b"static-lib").unwrap();
+        std::fs::write(install_prefix.join("lib/libghostty-vt.so"), b"shared-lib").unwrap();
+        std::fs::write(
+            install_prefix.join("include/ghostty/vt.h"),
+            b"// ghostty vt header",
+        )
+        .unwrap();
+
+        let target = "x86_64-unknown-linux-gnu";
+        let stamp = prebuilt_stamp(LinkMode::Static, target, "ReleaseFast", "baseline");
+        save_prebuilt(
+            &install_prefix,
+            &prebuilt_dir,
+            LinkMode::Static,
+            target,
+            &stamp,
+        );
+
+        assert!(is_valid_prebuilt(
+            &prebuilt_dir,
+            LinkMode::Static,
+            target,
+            &stamp
+        ));
+        assert!(prebuilt_dir.join("lib/libghostty-vt.a").exists());
+        assert!(!prebuilt_dir.join("lib/libghostty-vt.so").exists());
+
+        let wrong_opt_stamp = prebuilt_stamp(LinkMode::Static, target, "Debug", "baseline");
+        assert!(!is_valid_prebuilt(
+            &prebuilt_dir,
+            LinkMode::Static,
+            target,
+            &wrong_opt_stamp
+        ));
+
+        std::fs::remove_file(prebuilt_dir.join("include/ghostty/vt.h")).unwrap();
+        assert!(!is_valid_prebuilt(
+            &prebuilt_dir,
+            LinkMode::Static,
+            target,
+            &stamp
+        ));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

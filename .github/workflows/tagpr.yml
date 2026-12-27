@@ -47,24 +47,36 @@ jobs:
         with:
           ref: ${{ needs.tagpr.outputs.tag }}
 
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
+      - name: Configure libghostty-vt prebuilt cache
+        run: |
+          mkdir -p "${{ runner.temp }}/libghostty-vt-prebuilt"
+          echo "LIBGHOSTTY_VT_SYS_PREBUILT_DIR=${{ runner.temp }}/libghostty-vt-prebuilt" >> "$GITHUB_ENV"
+          echo "LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast" >> "$GITHUB_ENV"
+
+      - name: Cache prebuilt libghostty-vt
+        id: libghostty-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.LIBGHOSTTY_VT_SYS_PREBUILT_DIR }}
+          key: libghostty-vt-${{ runner.os }}-${{ runner.arch }}-ReleaseFast-${{ hashFiles('third_party/libghostty-rs/crates/libghostty-vt-sys/build.rs') }}
+
       - uses: mlugg/setup-zig@v2
+        if: steps.libghostty-cache.outputs.cache-hit != 'true'
         with:
           version: 0.17.1
 
       - name: Configure Zig cache
+        if: steps.libghostty-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p "${{ runner.temp }}/zig-global-cache"
           echo "ZIG_GLOBAL_CACHE_DIR=${{ runner.temp }}/zig-global-cache" >> "$GITHUB_ENV"
 
       - name: Cache Zig packages
+        if: steps.libghostty-cache.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
           path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}

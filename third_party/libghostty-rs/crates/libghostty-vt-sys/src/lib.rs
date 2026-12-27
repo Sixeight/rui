@@ -92,4 +92,11 @@ mod tests {
         // SAFETY: `owned` outlives the conversion and contains valid UTF-8.
         assert_eq!(unsafe { raw.to_str() }, "terminal");
     }
+
+    #[test]
+    fn build_script_watches_crate_relative_build_rs() {
+        let build_rs = include_str!("../build.rs");
+        assert!(build_rs.contains(r#"cargo:rerun-if-changed=build.rs"#));
+        assert!(!build_rs.contains(r#"cargo:rerun-if-changed=crates/libghostty-vt-sys/build.rs"#));
+    }
 }

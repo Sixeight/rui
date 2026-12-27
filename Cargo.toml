@@ -46,10 +46,10 @@ unicode-width = "0.2"
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["registry"] }
-tracing-opentelemetry = "0.32"
-opentelemetry = "0.31"
-opentelemetry_sdk = { version = "0.31", features = ["rt-tokio"] }
-opentelemetry-otlp = { version = "0.31", default-features = false, features = ["grpc-tonic", "trace", "metrics"] }
+tracing-opentelemetry = "0.34"
+opentelemetry = "0.33"
+opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["grpc-tonic", "trace", "metrics"] }
 tree-sitter = "0.26"
 tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"
@@ -59,7 +59,7 @@ tree-sitter-python = "0.25"
 git-waku = { git = "https://github.com/Sixeight/waku", tag = "v0.1.0" }
 tui-textarea = { version = "0.7", default-features = false, features = ["crossterm"] }
 ansi-to-tui = "7"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 time = { version = "0.3.54", features = ["local-offset", "formatting", "parsing"] }
 libc = "0.2"
 

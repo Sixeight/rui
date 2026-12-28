@@ -105,10 +105,16 @@ fn preview_line(
     ])
 }
 
+fn preview_content_top(area: Rect, app: &App) -> u16 {
+    let search_active = app.is_diff_search_editing() || !app.diff_search_query().is_empty();
+    let has_subheader =
+        super::helpers::app_diff_context_bar(app, area.width.saturating_sub(2) as usize).is_some();
+    area.y + 2 + u16::from(has_subheader) + u16::from(search_active)
+}
+
 pub(super) fn preview_popup_area(area: Rect, app: &App, width: u16, height: u16) -> Rect {
     let x = area.x + area.width.saturating_sub(width) / 2;
-    let search_active = app.is_diff_search_editing() || !app.diff_search_query().is_empty();
-    let content_top = area.y + 2 + u16::from(search_active);
+    let content_top = preview_content_top(area, app);
     let cursor_y = content_top.saturating_add(
         app.diff_cursor()
             .saturating_sub(app.diff_scroll())
@@ -126,8 +132,7 @@ pub(super) fn preview_popup_area(area: Rect, app: &App, width: u16, height: u16)
 }
 
 pub(super) fn preview_content_viewport_row(area: Rect, app: &App, popup: Rect) -> usize {
-    let search_active = app.is_diff_search_editing() || !app.diff_search_query().is_empty();
-    let content_top = area.y + 2 + u16::from(search_active);
+    let content_top = preview_content_top(area, app);
     popup.y.saturating_add(1).saturating_sub(content_top) as usize
 }
 
@@ -327,5 +332,39 @@ mod tests {
             ),
             Some(0..3)
         );
+    }
+
+    #[test]
+    fn preview_popup_area_accounts_for_diff_context_bar_subheader() {
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.set_diff_files_for_test(vec![
+            crate::types::DiffFile::from_patch("src/handler.rs", "@@ -1,1 +1,1 @@\n+a", "modified"),
+            crate::types::DiffFile::from_patch(
+                "src/handler_test.rs",
+                "@@ -1,1 +1,1 @@\n+b",
+                "modified",
+            ),
+        ]);
+        let area = Rect::new(0, 0, 80, 20);
+        assert!(
+            super::super::helpers::app_diff_context_bar(
+                &app,
+                area.width.saturating_sub(2) as usize
+            )
+            .is_some(),
+            "expected diff context bar subheader to be active for counterpart pair"
+        );
+        app.set_diff_scroll_for_test(0);
+        app.set_diff_cursor_for_test(2);
+
+        // Border (1) + header (1) + subheader (1) = content starts at y=3, so cursor row 2 is at y=5.
+        // Popup placed below cursor must start at y=6 so it never covers y=5.
+        let popup = preview_popup_area(area, &app, 40, 5);
+        assert_eq!(popup.y, 6);
+        assert_eq!(preview_content_viewport_row(area, &app, popup), 4);
     }
 }

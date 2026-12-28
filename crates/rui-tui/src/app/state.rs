@@ -289,7 +289,12 @@ impl App {
                 .expanded_ranges
                 .iter()
                 .filter(|((file_idx, _), _)| *file_idx == fi)
-                .map(|(_, lines)| lines.len())
+                .map(|(_, lines)| {
+                    crate::ui::review_view::expanded_context_row_count(
+                        lines,
+                        layout.code_wrap_width,
+                    )
+                })
                 .sum();
             base_total + expanded_extra
         };

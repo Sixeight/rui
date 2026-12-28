@@ -18,9 +18,9 @@ mod table_images;
 mod text_input;
 pub(crate) use text_input::{VisualMove, body_height as text_input_body_height, visual_move};
 mod unified;
-pub(crate) use unified::unified_column_layout_with_wrap;
 #[cfg(test)]
 pub(crate) use unified::{UnifiedColumnLayout, unified_column_layout};
+pub(crate) use unified::{expanded_context_row_count, unified_column_layout_with_wrap};
 
 #[allow(unused_imports)]
 pub use markdown::ContentBlock;

@@ -48,6 +48,7 @@ impl App {
         let mut agents: Vec<(&String, &String)> = self.background_agent_states.iter().collect();
         agents.sort_by_key(|(a, _)| *a);
 
+        let agent_app = self.rex_agent_app();
         for (identity, raw_state) in agents {
             let (base_id, fallback_title) = self.rex_agent_record_key_and_title(identity);
             if embedded_has_status
@@ -61,7 +62,7 @@ impl App {
                         &mut records,
                         &base_id,
                         &fallback_title,
-                        Some(DEFAULT_AGENT_APP),
+                        Some(agent_app.as_str()),
                         items,
                         apps,
                     );
@@ -76,7 +77,7 @@ impl App {
                 Some(base_id.clone()),
                 ProgramStatusReport {
                     id: Some(base_id),
-                    app: Some(DEFAULT_AGENT_APP.to_string()),
+                    app: Some(agent_app.clone()),
                     state,
                     kind: None,
                     progress: None,
@@ -130,6 +131,27 @@ impl App {
             return format!("{}/{} #{}", pr.owner, pr.repo, pr.number);
         }
         repo
+    }
+
+    fn rex_agent_app(&self) -> String {
+        let cli = self.agent_backend_spec().cli;
+        match cli.resolved_preset() {
+            rui_core::agent_cli::ResolvedAgentCliPreset::Claude => DEFAULT_AGENT_APP.to_string(),
+            rui_core::agent_cli::ResolvedAgentCliPreset::Codex => "codex".to_string(),
+            rui_core::agent_cli::ResolvedAgentCliPreset::Antigravity => "antigravity".to_string(),
+            rui_core::agent_cli::ResolvedAgentCliPreset::Opencode => "opencode".to_string(),
+            rui_core::agent_cli::ResolvedAgentCliPreset::Custom => cli
+                .program_name()
+                .and_then(|program| {
+                    std::path::Path::new(program)
+                        .file_stem()
+                        .or_else(|| std::path::Path::new(program).file_name())
+                        .and_then(|s| s.to_str())
+                })
+                .map(sanitize_id_segment)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "agent".to_string()),
+        }
     }
 
     fn rex_agent_record_key_and_title(&self, identity: &str) -> (String, String) {
@@ -841,6 +863,34 @@ mod tests {
             expected_root_title_b64()
         );
         assert_eq!(buf, expected.as_bytes());
+    }
+
+    #[test]
+    fn rex_records_report_configured_agent_app_name() {
+        let mut app = quiet_app();
+        let owner = app.local_repo.owner.clone();
+        let repo = app.local_repo.repo.clone();
+        app.pull_requests
+            .push(PullRequest::for_test(&owner, &repo, 12));
+        app.background_agent_states.insert(
+            rui_core::background_agent::agent_identity(&owner, &repo, 12),
+            "blocked".into(),
+        );
+
+        for (command, expected_app) in [
+            (vec![], "claude-code"),
+            (vec!["codex".into()], "codex"),
+            (vec!["agy".into()], "antigravity"),
+            (vec!["opencode".into()], "opencode"),
+            (vec!["/opt/bin/my-agent".into()], "my-agent"),
+        ] {
+            app.config.agent.command = command;
+            let records = app.rex_records();
+            let rec = records
+                .get(&Some("agents/pr-12".to_string()))
+                .expect("agent record");
+            assert_eq!(rec.app.as_deref(), Some(expected_app));
+        }
     }
 
     struct BrokenWrite;

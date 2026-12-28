@@ -1,4 +1,4 @@
-use super::background_agent::{AgentSession, LaunchedAgent, agent_backend_for};
+use super::background_agent::{AgentSession, LaunchedAgent, agent_backend_for_spec};
 use super::*;
 use crossterm::event::{KeyCode, KeyEvent};
 use tokio::task::JoinHandle;
@@ -277,11 +277,11 @@ impl App {
         if let Some(handle) = self.agent_list.refresh.take() {
             handle.abort();
         }
-        let backend_kind = self.agent_backend_kind();
+        let backend_spec = self.agent_backend_spec();
         self.agent_list.launch = Some(crate::telemetry::spawn_blocking_result(
             "launch_worktree_agent",
             move || {
-                let backend = agent_backend_for(backend_kind);
+                let backend = agent_backend_for_spec(&backend_spec);
                 let launched = backend.launch_worktree_agent(
                     &target.path,
                     &target.branch,
@@ -329,11 +329,11 @@ impl App {
         if let Some(handle) = self.agent_list.refresh.take() {
             handle.abort();
         }
-        let backend_kind = self.agent_backend_kind();
+        let backend_spec = self.agent_backend_spec();
         self.agent_list.launch = Some(crate::telemetry::spawn_blocking_result(
             "launch_repo_agent",
             move || {
-                let backend = agent_backend_for(backend_kind);
+                let backend = agent_backend_for_spec(&backend_spec);
                 let launched = backend.launch_repo_agent(&owner, &repo, &root, &status)?;
                 if launched.created {
                     super::background_agent::sync_rex_agent_theme(
@@ -427,11 +427,11 @@ impl App {
                 .last_refresh
                 .is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(2))
         {
-            let backend_kind = self.agent_backend_kind();
+            let backend_spec = self.agent_backend_spec();
             self.agent_list.last_refresh = Some(std::time::Instant::now());
             self.agent_list.refresh = Some(crate::telemetry::spawn_blocking_result(
                 "list_agents",
-                move || agent_backend_for(backend_kind).sessions(),
+                move || agent_backend_for_spec(&backend_spec).sessions(),
             ));
         }
         changed | self.poll_agent_details().await

@@ -1,4 +1,6 @@
-use super::background_agent::{AgentBackendKind, LaunchedAgent, agent_backend_for, agent_identity};
+use super::background_agent::{
+    AgentBackendSpec, LaunchedAgent, agent_backend_for_spec, agent_identity,
+};
 use super::run_tasks::{BgTasks, PullRequestKey};
 use super::*;
 use anyhow::Context;
@@ -21,12 +23,12 @@ enum FetchRemoteResolution {
 const AGENT_AWAITING_INPUT: &str = "blocked";
 
 impl App {
-    pub(super) fn agent_backend_kind(&self) -> AgentBackendKind {
-        self.config.agent.backend.into()
+    pub(super) fn agent_backend_spec(&self) -> AgentBackendSpec {
+        AgentBackendSpec::from(&self.config.agent)
     }
 
     pub(super) fn agent_backend(&self) -> Box<dyn rui_core::background_agent::AgentBackend> {
-        agent_backend_for(self.agent_backend_kind())
+        agent_backend_for_spec(&self.agent_backend_spec())
     }
 
     pub(super) fn background_agent_identity_for_pr(&self, pr: &PullRequest) -> Option<String> {
@@ -370,13 +372,13 @@ impl App {
                     .last_background_agent_merge_check
                     .is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(30)))
         {
-            let backend_kind = self.agent_backend_kind();
+            let backend_spec = self.agent_backend_spec();
             let merged = std::mem::take(&mut self.merged_background_agents);
             bg_tasks.last_background_agent_merge_check = Some(std::time::Instant::now());
             bg_tasks.background_agent_cleanup = Some(crate::telemetry::spawn_blocking_result(
                 "background_agent_cleanup",
                 move || {
-                    agent_backend_for(backend_kind)
+                    agent_backend_for_spec(&backend_spec)
                         .stop_merged_agents(&merged, &mut github::client::fetch_pr_merged)
                 },
             ));
@@ -457,11 +459,11 @@ impl App {
                 .last_background_agent_check
                 .is_none_or(|last| last.elapsed() >= std::time::Duration::from_secs(2))
         {
-            let backend_kind = self.agent_backend_kind();
+            let backend_spec = self.agent_backend_spec();
             bg_tasks.last_background_agent_check = Some(std::time::Instant::now());
             bg_tasks.background_agent_status = Some(crate::telemetry::spawn_blocking_result(
                 "background_agent_status",
-                move || agent_backend_for(backend_kind).agent_status_snapshot(),
+                move || agent_backend_for_spec(&backend_spec).agent_status_snapshot(),
             ));
         }
         changed | self.stop_merged_background_agents(bg_tasks).await
@@ -587,7 +589,7 @@ impl App {
             .unwrap_or_else(|| "origin".to_string());
         self.start_operation(ActiveOperation::PreparingLaunchWorktree);
         let progress = self.operation_progress.clone();
-        let backend_kind = self.agent_backend_kind();
+        let backend_spec = self.agent_backend_spec();
         let handle =
             crate::telemetry::spawn_blocking_result("launch_background_agent", move || {
                 let log = |message: &str| {
@@ -603,7 +605,7 @@ impl App {
                     &log,
                 )?;
                 log("Starting background agent");
-                let backend = agent_backend_for(backend_kind);
+                let backend = agent_backend_for_spec(&backend_spec);
                 let launched = backend.launch_with_initial_prompt(
                     &request.key.0,
                     &request.key.1,
@@ -831,6 +833,7 @@ async fn run_one_shot_repo_agent_command_with_timeout(
     let child = tokio::process::Command::new(&command.program)
         .args(&command.args)
         .current_dir(&command.cwd)
+        .envs(command.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -849,10 +852,11 @@ async fn run_one_shot_repo_agent_command_with_timeout(
         } else {
             stderr
         };
+        let label = command.program.display();
         if detail.is_empty() {
-            anyhow::bail!("Claude Code exited with {}", output.status);
+            anyhow::bail!("{label} exited with {}", output.status);
         }
-        anyhow::bail!("Claude Code: {detail}");
+        anyhow::bail!("{label}: {detail}");
     }
     let response =
         String::from_utf8(output.stdout).context("One-shot repo Agent output is not UTF-8")?;
@@ -2305,8 +2309,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ok_cmd = rui_core::background_agent::OneShotAgentCommand {
             program: "sh".into(),
-            args: vec!["-c".into(), "printf '  done line 1\\nline 2  \\n'".into()],
+            args: vec![
+                "-c".into(),
+                "printf '  done line 1\\n%s  \\n' \"$RUI_TEST_VAL\"".into(),
+            ],
             cwd: dir.path().to_path_buf(),
+            env: vec![("RUI_TEST_VAL".into(), "line 2".into())],
         };
         assert_eq!(
             run_one_shot_repo_agent_command(&ok_cmd).await.unwrap(),
@@ -2317,6 +2325,7 @@ mod tests {
             program: "sh".into(),
             args: vec!["-c".into(), "echo 'boom stderr' >&2; exit 1".into()],
             cwd: dir.path().to_path_buf(),
+            env: Vec::new(),
         };
         let err = run_one_shot_repo_agent_command(&fail_cmd)
             .await
@@ -2327,6 +2336,7 @@ mod tests {
             program: "sleep".into(),
             args: vec!["10".into()],
             cwd: dir.path().to_path_buf(),
+            env: Vec::new(),
         };
         let err = run_one_shot_repo_agent_command_with_timeout(
             &slow_cmd,

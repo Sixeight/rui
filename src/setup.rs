@@ -52,6 +52,15 @@ density = \"signal\"
 # Comment templates cycled with Tab in comment / merge popups:
 # comment = [\"nit: \", \"question: \"]
 # merge = [\"LGTM!\"]
+
+[agent]
+# Background agent host backend: \"auto\", \"rex\", \"claude\", \"tmux\", or \"command\"
+# backend = \"auto\"
+# backend_command = [\"rui-agent-backend\"]
+# Agent CLI preset/command (auto-detects claude, codex, antigravity/agy, opencode, or custom):
+# preset = \"auto\"
+# command = [\"claude\"]
+# one_shot_command = [\"codex\", \"exec\", \"{prompt}\"]
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,7 +170,7 @@ fn collect_doctor_checks() -> Vec<CheckItem> {
     items.push(check_browser_opener());
     items.push(check_clipboard());
     items.push(check_multiplexer(&config));
-    items.push(check_background_agent());
+    items.push(check_background_agent(&config));
     items
 }
 
@@ -296,14 +305,92 @@ fn check_multiplexer(config: &Config) -> CheckItem {
     )
 }
 
-fn check_background_agent() -> CheckItem {
-    if command_exists("claude") {
-        CheckItem::ok("Background Agent", "claude")
-    } else {
-        CheckItem::optional(
-            "Background Agent",
-            "claude not found (optional; install Claude Code to use Agents)",
-        )
+fn check_background_agent(config: &Config) -> CheckItem {
+    let spec = rui_core::background_agent::AgentBackendSpec::from(&config.agent);
+    let rex_available = rui_core::rex_client::RexEndpoint::is_available_fast();
+    let backend_kind = rui_core::background_agent::resolve_backend_spec_kind(&spec, rex_available);
+
+    match backend_kind {
+        rui_core::background_agent::AgentBackendKind::Command => {
+            if let Some(program) = spec.backend_command.first() {
+                if command_exists(program) || Path::new(program).is_file() {
+                    CheckItem::ok(
+                        "Background Agent",
+                        format!("command ({})", spec.backend_command.join(" ")),
+                    )
+                } else {
+                    CheckItem::warn(
+                        "Background Agent",
+                        format!("backend_command '{program}' not found"),
+                    )
+                }
+            } else {
+                CheckItem::warn(
+                    "Background Agent",
+                    "backend = \"command\" requires [agent].backend_command",
+                )
+            }
+        }
+        rui_core::background_agent::AgentBackendKind::Tmux => {
+            let Some(cli_name) = spec.cli.program_name() else {
+                return CheckItem::warn(
+                    "Background Agent",
+                    "preset = \"custom\" requires [agent].command",
+                );
+            };
+            let has_tmux = command_exists("tmux");
+            let has_cli = command_exists(cli_name) || Path::new(cli_name).is_file();
+            match (has_tmux, has_cli) {
+                (true, true) => CheckItem::ok("Background Agent", format!("{cli_name} via tmux")),
+                (false, _) => CheckItem::optional(
+                    "Background Agent",
+                    format!("tmux not found (required for {cli_name} with tmux backend)"),
+                ),
+                (true, false) => CheckItem::optional(
+                    "Background Agent",
+                    format!("{cli_name} not found (configured for tmux backend)"),
+                ),
+            }
+        }
+        rui_core::background_agent::AgentBackendKind::Rex => {
+            let Some(cli_name) = spec.cli.program_name() else {
+                return CheckItem::warn(
+                    "Background Agent",
+                    "preset = \"custom\" requires [agent].command",
+                );
+            };
+            if command_exists(cli_name) || Path::new(cli_name).is_file() {
+                CheckItem::ok("Background Agent", format!("{cli_name} via rex"))
+            } else {
+                CheckItem::optional(
+                    "Background Agent",
+                    format!("{cli_name} not found (configured for rex backend)"),
+                )
+            }
+        }
+        rui_core::background_agent::AgentBackendKind::Claude
+        | rui_core::background_agent::AgentBackendKind::Auto => {
+            if !spec.cli.is_claude() {
+                return CheckItem::warn(
+                    "Background Agent",
+                    format!(
+                        "claude backend does not support {} CLI; set backend = \"rex\", \"tmux\", or \"command\"",
+                        spec.cli.resolved_preset().label()
+                    ),
+                );
+            }
+            let program = spec.cli.program_name().unwrap_or("claude");
+            if command_exists(program) || Path::new(program).is_file() {
+                CheckItem::ok("Background Agent", program)
+            } else {
+                CheckItem::optional(
+                    "Background Agent",
+                    format!(
+                        "{program} not found (optional; install Claude Code or configure [agent])"
+                    ),
+                )
+            }
+        }
     }
 }
 
@@ -406,5 +493,19 @@ mod tests {
         )]);
         assert!(warn_report.contains("! GitHub CLI (gh)"));
         assert!(warn_report.contains("1 check(s) need attention"));
+    }
+
+    #[test]
+    fn check_background_agent_reports_command_backend_and_incompatible_claude_cli() {
+        let missing_cmd = Config::parse("[agent]\nbackend = \"command\"\n").unwrap();
+        let item = check_background_agent(&missing_cmd);
+        assert_eq!(item.status, CheckStatus::Warning);
+        assert!(item.detail.contains("backend_command"), "{}", item.detail);
+
+        let mismatch =
+            Config::parse("[agent]\nbackend = \"claude\"\ncommand = [\"codex\"]\n").unwrap();
+        let item = check_background_agent(&mismatch);
+        assert_eq!(item.status, CheckStatus::Warning);
+        assert!(item.detail.contains("codex"), "{}", item.detail);
     }
 }

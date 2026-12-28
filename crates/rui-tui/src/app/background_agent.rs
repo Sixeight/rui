@@ -2,8 +2,8 @@ use super::multiplexer::{BUILTIN_STRIP_ENV, Multiplexer, WindowRequest};
 use anyhow::{Context, Result, bail};
 use rui_core::background_agent::AgentAttachTarget;
 pub(super) use rui_core::background_agent::{
-    AgentBackendKind, AgentCleanup, AgentSession, AgentStatusSnapshot, LaunchedAgent,
-    agent_backend_for, agent_identity, worktree_agent_identity,
+    AgentBackendSpec, AgentCleanup, AgentSession, AgentStatusSnapshot, LaunchedAgent,
+    agent_backend_for_spec, agent_identity, worktree_agent_identity,
 };
 use rui_core::rex_client::RexControlClient;
 use serde_json::json;

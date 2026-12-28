@@ -6,12 +6,12 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::agent_cli::{AgentCliConfig, AgentLaunchContext, AgentLaunchKind, RuiMcpServer};
 use crate::background_agent::{
     AGENT_PREFIX, AgentAttachTarget, AgentBackend, AgentCleanup, AgentSession, AgentStatusSnapshot,
     LaunchedAgent, OneShotAgentCommand, REPO_AGENT_PREFIX, agent_identity, agent_pull_request,
-    installed_executable, one_shot_repo_agent_command, pr_agent_system_prompt, repo_agent_identity,
-    repo_agent_mcp_config, repo_agent_system_prompt, worktree_agent_identity,
-    worktree_agent_system_prompt,
+    installed_executable, pr_agent_system_prompt_for, repo_agent_identity,
+    repo_agent_system_prompt_for, worktree_agent_identity, worktree_agent_system_prompt,
 };
 use crate::rex_client::{RexControlClient, RexEndpoint};
 
@@ -93,23 +93,27 @@ struct ProgramStatusRecord {
 /// observing agent lifecycle via Rex's OSC 7501 Program Status API.
 pub struct RexAgentBackend {
     endpoint: Option<RexEndpoint>,
-    claude_program: PathBuf,
+    cli: AgentCliConfig,
     state_dir: PathBuf,
     target_session_override: Option<String>,
 }
 
 impl Default for RexAgentBackend {
     fn default() -> Self {
-        Self {
-            endpoint: None,
-            claude_program: "claude".into(),
-            state_dir: crate::paths::cache_dir().unwrap_or_else(|| PathBuf::from(".cache/rui")),
-            target_session_override: None,
-        }
+        Self::with_cli(AgentCliConfig::default())
     }
 }
 
 impl RexAgentBackend {
+    pub fn with_cli(cli: AgentCliConfig) -> Self {
+        Self {
+            endpoint: None,
+            cli,
+            state_dir: crate::paths::cache_dir().unwrap_or_else(|| PathBuf::from(".cache/rui")),
+            target_session_override: None,
+        }
+    }
+
     pub fn with_endpoint(endpoint: RexEndpoint) -> Self {
         Self {
             endpoint: Some(endpoint),
@@ -301,13 +305,19 @@ impl RexAgentBackend {
         Ok(matches.pop())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch_named_agent(
         &self,
         identity: String,
+        kind: AgentLaunchKind,
         worktree: &Path,
         system_prompt: &str,
-        mcp_config: Option<&str>,
+        mcp_server: Option<RuiMcpServer<'_>>,
         initial_prompt: Option<&str>,
+        owner: Option<&str>,
+        repo: Option<&str>,
+        pr_number: Option<u64>,
+        branch: Option<&str>,
     ) -> Result<LaunchedAgent> {
         let _lock = self.lock_state()?;
         let (_, mut client, sessions) = self.connect_and_attach_all()?;
@@ -375,28 +385,27 @@ impl RexAgentBackend {
         }
 
         let target_session_id = self.resolve_target_session(&mut client, &sessions)?;
-        let mut argv = vec![
-            self.claude_program.to_string_lossy().into_owned(),
-            "--name".to_string(),
-            identity.clone(),
-        ];
-        if let Some(config) = mcp_config {
-            argv.push("--mcp-config".to_string());
-            argv.push(config.to_string());
-        }
-        argv.push("--append-system-prompt".to_string());
-        argv.push(system_prompt.to_string());
-        if let Some(prompt) = initial_prompt.filter(|prompt| !prompt.trim().is_empty()) {
-            argv.push("--".to_string());
-            argv.push(prompt.to_string());
-        }
+        let ctx = AgentLaunchContext {
+            identity: &identity,
+            kind,
+            cwd: &canonical_worktree,
+            system_prompt,
+            initial_prompt,
+            mcp_server,
+            owner,
+            repo,
+            pr_number,
+            branch,
+        };
+        let launch_spec = self.cli.build_interactive_launch(&ctx)?;
+        let argv = launch_spec.argv_with_env();
 
         let mut options = json!({
             "cwd": canonical_worktree.to_string_lossy(),
             "command": argv,
             "exit": { "on_completion": false },
         });
-        if self.claude_program.is_absolute() {
+        if launch_spec.env.is_empty() && launch_spec.program.is_absolute() {
             options["shell"] = json!("none");
         }
 
@@ -528,10 +537,15 @@ impl AgentBackend for RexAgentBackend {
         }
         self.launch_named_agent(
             worktree_agent_identity(&worktree),
+            AgentLaunchKind::Worktree,
             &worktree,
             &worktree_agent_system_prompt(&worktree, branch),
             None,
             initial_prompt,
+            None,
+            None,
+            None,
+            Some(branch),
         )
     }
 
@@ -546,10 +560,22 @@ impl AgentBackend for RexAgentBackend {
     ) -> Result<LaunchedAgent> {
         self.launch_named_agent(
             agent_identity(owner, repo, number),
+            AgentLaunchKind::Pr,
             worktree,
-            &pr_agent_system_prompt(owner, repo, number, worktree, branch),
+            &pr_agent_system_prompt_for(
+                owner,
+                repo,
+                number,
+                worktree,
+                branch,
+                self.cli.is_claude(),
+            ),
             None,
             initial_prompt,
+            Some(owner),
+            Some(repo),
+            Some(number),
+            Some(branch),
         )
     }
 
@@ -563,13 +589,22 @@ impl AgentBackend for RexAgentBackend {
         let rui = installed_executable(
             std::env::current_exe().context("Could not locate the rui executable")?,
         );
-        let mcp_config = repo_agent_mcp_config(&rui, owner, repo);
-        let prompt = repo_agent_system_prompt(&rui, owner, repo, checkout, status);
+        let prompt =
+            repo_agent_system_prompt_for(&rui, owner, repo, checkout, status, self.cli.is_claude());
         self.launch_named_agent(
             repo_agent_identity(owner, repo),
+            AgentLaunchKind::Repo,
             checkout,
             &prompt,
-            Some(&mcp_config.to_string()),
+            Some(RuiMcpServer {
+                rui_executable: &rui,
+                owner,
+                repo,
+            }),
+            None,
+            Some(owner),
+            Some(repo),
+            None,
             None,
         )
     }
@@ -582,7 +617,8 @@ impl AgentBackend for RexAgentBackend {
         status: &Path,
         prompt: &str,
     ) -> Result<OneShotAgentCommand> {
-        one_shot_repo_agent_command(&self.claude_program, owner, repo, checkout, status, prompt)
+        self.cli
+            .build_one_shot_command(owner, repo, checkout, status, prompt)
     }
 
     fn stop_agent(&self, identity: &str) -> Result<()> {
@@ -915,9 +951,13 @@ mod tests {
         }
 
         fn backend(&self) -> RexAgentBackend {
+            self.backend_with_cli(AgentCliConfig::claude("/usr/local/bin/claude"))
+        }
+
+        fn backend_with_cli(&self, cli: AgentCliConfig) -> RexAgentBackend {
             RexAgentBackend {
                 endpoint: Some(self.endpoint.clone()),
-                claude_program: PathBuf::from("/usr/local/bin/claude"),
+                cli,
                 state_dir: self.state_dir.clone(),
                 target_session_override: Some("session:test-1".into()),
             }
@@ -1474,5 +1514,68 @@ mod tests {
         );
         let err = detach_current_rex_block_with_env(&server.endpoint, None, None).unwrap_err();
         assert!(err.to_string().contains("REX_BLOCK"), "{err:#}");
+    }
+
+    #[test]
+    fn rex_backend_launches_configured_codex_and_custom_cli_commands() {
+        let server = MockRexServer::start();
+        let codex_backend: Box<dyn AgentBackend> =
+            Box::new(server.backend_with_cli(AgentCliConfig {
+                preset: crate::agent_cli::AgentCliPreset::Auto,
+                command: vec!["codex".into(), "-m".into(), "my-model".into()],
+                one_shot_command: Vec::new(),
+            }));
+        let wt = tempfile::tempdir().unwrap();
+        let wt_path = wt.path().canonicalize().unwrap();
+
+        let launched = codex_backend
+            .launch_with_initial_prompt("Sixeight", "rui", 11, &wt_path, "feat/codex", Some("fix"))
+            .unwrap();
+        assert!(launched.created);
+        {
+            let st = server.state.lock().unwrap();
+            assert_eq!(st.blocks.len(), 1);
+            let cmd = &st.blocks[0].command;
+            assert_eq!(cmd[0], "codex");
+            assert_eq!(cmd[1..3], ["-m", "my-model"]);
+            assert!(
+                cmd.iter()
+                    .any(|arg| arg.starts_with("developer_instructions=")
+                        && !arg.contains("SendMessage"))
+            );
+            assert!(cmd.ends_with(&["--".to_string(), "fix".to_string()]));
+        }
+
+        let custom_backend: Box<dyn AgentBackend> =
+            Box::new(server.backend_with_cli(AgentCliConfig {
+                preset: crate::agent_cli::AgentCliPreset::Custom,
+                command: vec!["my-agent".into(), "--task".into(), "{prompt}".into()],
+                one_shot_command: Vec::new(),
+            }));
+        let wt2 = tempfile::tempdir().unwrap();
+        let wt2_path = wt2.path().canonicalize().unwrap();
+        let launched = custom_backend
+            .launch_with_initial_prompt(
+                "Sixeight",
+                "rui",
+                12,
+                &wt2_path,
+                "feat/custom",
+                Some("run"),
+            )
+            .unwrap();
+        assert!(launched.created);
+        let st = server.state.lock().unwrap();
+        let cmd = &st.blocks[1].command;
+        assert_eq!(cmd[0], "env");
+        assert!(
+            cmd.iter()
+                .any(|arg| arg == "RUI_AGENT_IDENTITY=rui-agent-Sixeight/rui-12")
+        );
+        assert!(cmd.ends_with(&[
+            "my-agent".to_string(),
+            "--task".to_string(),
+            "run".to_string(),
+        ]));
     }
 }

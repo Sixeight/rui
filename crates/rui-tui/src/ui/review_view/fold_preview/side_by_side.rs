@@ -40,16 +40,15 @@ fn side_preview_rows(annotated: &AnnotatedDiff, range: Range<usize>) -> Vec<Side
                 .saturating_add(block.added_count)
                 .min(annotated.lines.len());
             if block_end > index && block_end <= range_end {
-                for offset in 0..block.removed_count.max(block.added_count) {
+                for (left_offset, right_offset) in block.side_by_side_rows() {
                     rows.push(SidePreviewRow {
-                        left: (offset < block.removed_count)
-                            .then_some(block.start.saturating_add(offset)),
-                        right: (offset < block.added_count).then_some(
+                        left: left_offset.map(|offset| block.start.saturating_add(offset)),
+                        right: right_offset.map(|offset| {
                             block
                                 .start
                                 .saturating_add(block.removed_count)
-                                .saturating_add(offset),
-                        ),
+                                .saturating_add(offset)
+                        }),
                     });
                 }
                 index = block_end;
@@ -335,6 +334,7 @@ mod tests {
             start: 0,
             removed_count: 2,
             added_count: 2,
+            aligned_rows: Vec::new(),
         });
 
         assert_eq!(

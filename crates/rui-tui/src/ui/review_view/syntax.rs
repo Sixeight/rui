@@ -13,7 +13,7 @@ use std::cell::RefCell;
 
 use crate::types::DiffLine;
 
-use super::helpers::hunk_header_line_with_badge;
+use super::helpers::hunk_header_line_with_badge_and_gap;
 use super::render_cache::RenderCache;
 
 mod app;
@@ -294,11 +294,24 @@ pub(super) fn cached_highlight(
     result
 }
 
+#[cfg(test)]
 pub(super) fn precompute_file_highlights(
     annotated: &crate::pipeline::types::AnnotatedDiff,
     syntax: &SyntaxReference,
     ss: &SyntaxSet,
     theme: &Theme,
+) -> Vec<Vec<(syntect::highlighting::Style, String)>> {
+    precompute_file_highlights_with_source(annotated, syntax, ss, theme, None)
+}
+
+const MAX_SOURCE_LINES_FOR_SYNTAX_WARMUP: usize = 20_000;
+
+pub(super) fn precompute_file_highlights_with_source(
+    annotated: &crate::pipeline::types::AnnotatedDiff,
+    syntax: &SyntaxReference,
+    ss: &SyntaxSet,
+    theme: &Theme,
+    source: Option<&str>,
 ) -> Vec<Vec<(syntect::highlighting::Style, String)>> {
     use crate::pipeline::types::AnnotatedLineKind;
     let lines = &annotated.lines;
@@ -321,6 +334,32 @@ pub(super) fn precompute_file_highlights(
         }
     }
 
+    let source_lines: Option<Vec<&str>> = source
+        .map(|s| s.lines().collect::<Vec<_>>())
+        .filter(|v| v.len() <= MAX_SOURCE_LINES_FOR_SYNTAX_WARMUP);
+    let mut warmed_new = 0usize;
+    let mut warmed_old = 0usize;
+
+    fn warm_highlighter<'a>(
+        hl: &mut HighlightLines<'a>,
+        warmed: &mut usize,
+        target: usize,
+        src: &[&str],
+        syntax: &SyntaxReference,
+        theme: &'a Theme,
+        ss: &SyntaxSet,
+    ) {
+        if target < *warmed {
+            *hl = HighlightLines::new(syntax, theme);
+            *warmed = 0;
+        }
+        let end = target.min(src.len());
+        for line in &src[*warmed..end] {
+            let _ = hl.highlight_line(line, ss);
+        }
+        *warmed = end;
+    }
+
     let mut hl_old = HighlightLines::new(syntax, theme);
     let mut hl_new = HighlightLines::new(syntax, theme);
     let mut result = Vec::with_capacity(lines.len());
@@ -328,13 +367,46 @@ pub(super) fn precompute_file_highlights(
     for (idx, aline) in lines.iter().enumerate() {
         match aline.kind {
             AnnotatedLineKind::HunkHeader => {
-                hl_old = HighlightLines::new(syntax, theme);
-                hl_new = HighlightLines::new(syntax, theme);
+                if let Some(ref src) = source_lines
+                    && let Some((_, new_start)) = crate::types::parse_hunk_header(&aline.content)
+                    && new_start >= 1
+                {
+                    let target = (new_start as usize).saturating_sub(1);
+                    warm_highlighter(&mut hl_new, &mut warmed_new, target, src, syntax, theme, ss);
+                    let hunk_has_removed = lines.get(idx + 1).is_some()
+                        && last_removed_in_hunk
+                            .get(idx + 1)
+                            .copied()
+                            .flatten()
+                            .is_some();
+                    if hunk_has_removed {
+                        warm_highlighter(
+                            &mut hl_old,
+                            &mut warmed_old,
+                            target,
+                            src,
+                            syntax,
+                            theme,
+                            ss,
+                        );
+                    } else {
+                        hl_old = HighlightLines::new(syntax, theme);
+                        warmed_old = 0;
+                    }
+                } else {
+                    hl_old = HighlightLines::new(syntax, theme);
+                    hl_new = HighlightLines::new(syntax, theme);
+                    warmed_old = 0;
+                    warmed_new = 0;
+                }
                 result.push(Vec::new());
             }
             AnnotatedLineKind::Context => {
                 if last_removed_in_hunk[idx].is_some() {
                     let _ = hl_old.highlight_line(&aline.content, ss);
+                    if source_lines.is_some() {
+                        warmed_old += 1;
+                    }
                 }
                 let spans = hl_new
                     .highlight_line(&aline.content, ss)
@@ -342,6 +414,9 @@ pub(super) fn precompute_file_highlights(
                     .into_iter()
                     .map(|(s, t)| (s, t.to_string()))
                     .collect();
+                if source_lines.is_some() {
+                    warmed_new += 1;
+                }
                 result.push(spans);
             }
             AnnotatedLineKind::Added => {
@@ -351,6 +426,9 @@ pub(super) fn precompute_file_highlights(
                     .into_iter()
                     .map(|(s, t)| (s, t.to_string()))
                     .collect();
+                if source_lines.is_some() {
+                    warmed_new += 1;
+                }
                 result.push(spans);
             }
             AnnotatedLineKind::Removed => {
@@ -360,6 +438,9 @@ pub(super) fn precompute_file_highlights(
                     .into_iter()
                     .map(|(s, t)| (s, t.to_string()))
                     .collect();
+                if source_lines.is_some() {
+                    warmed_old += 1;
+                }
                 result.push(spans);
             }
             AnnotatedLineKind::Header => {
@@ -614,17 +695,12 @@ pub(super) fn highlight_with_word_diff(
             highlight_content(content, syntax, context, Some(solo_bg))
         };
     }
-    let theme_fg = context
-        .theme()
-        .settings
-        .foreground
-        .map(|c| Color::Rgb(c.r, c.g, c.b));
     let base = if let Some(pre) = precomputed {
         spans_from_precomputed(pre, Some(base_bg), false)
     } else {
         highlight_content(content, syntax, context, Some(base_bg))
     };
-    apply_emphasis(base, &emph, emph_bg, theme_fg)
+    apply_emphasis(base, &emph, emph_bg, None)
 }
 
 fn should_use_solo_word_diff_bg(content: &str, emph_ranges: &[(usize, usize)]) -> bool {
@@ -736,9 +812,9 @@ pub(super) fn diff_line_to_line(
         }
         DiffLine::Context(content) => {
             let spans = if let Some(pre) = precomputed {
-                spans_from_precomputed(pre, None, false)
+                spans_from_precomputed(pre, None, true)
             } else {
-                highlight_context(content, syntax, context)
+                cached_highlight(content, syntax, context, None, true)
             };
             Line::from(maybe_ws(spans))
         }
@@ -776,9 +852,9 @@ pub(super) fn side_cell_to_line(
         }
         SideCell::Context(s) => {
             let spans = if let Some(pre) = precomputed {
-                spans_from_precomputed(pre, None, false)
+                spans_from_precomputed(pre, None, true)
             } else {
-                highlight_context(s, syntax, context)
+                cached_highlight(s, syntax, context, None, true)
             };
             Line::from(maybe_ws(spans))
         }
@@ -847,8 +923,8 @@ pub(super) fn side_cell_to_line(
         SideCell::Fold(s) => {
             Line::from(Span::styled(s.to_string(), Style::default().fg(fg_fold())))
         }
-        SideCell::HunkHeader(s, bc, badge) => {
-            hunk_header_line_with_badge(s, panel_w, bc.as_deref(), *badge)
+        SideCell::HunkHeader(s, bc, badge, gap) => {
+            hunk_header_line_with_badge_and_gap(s, panel_w, bc.as_deref(), *badge, *gap)
         }
         SideCell::CommentLine(line) => line.clone(),
     }
@@ -1084,6 +1160,7 @@ mod tests {
                 start: 1,
                 removed_count: 0,
                 added_count: 3,
+                aligned_rows: Vec::new(),
             }],
             comment_map: Default::default(),
             pending_map: Default::default(),
@@ -1246,6 +1323,149 @@ mod tests {
         assert_eq!(
             lines[0].spans[3].style.fg,
             Some(crate::ui::theme::code_block_fg())
+        );
+    }
+
+    #[test]
+    fn word_diff_emphasis_preserves_syntax_foreground_colors() {
+        let app = crate::app::App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".to_string(),
+            repo: "repo".to_string(),
+        });
+        let syntax = find_syntax("file.rs", app.syntax_set());
+        let old = "let count = 10;";
+        let new = "let count = \"hello\";";
+        let plain = highlight_content(new, syntax, &app, Some(bg_added()));
+        let word_diff = highlight_with_word_diff(new, old, true, syntax, &app, None);
+
+        let expected_str_fg = plain
+            .iter()
+            .find(|s| s.content.contains("hello"))
+            .and_then(|s| s.style.fg);
+        let emphasized_span = word_diff
+            .iter()
+            .find(|s| s.content.contains("hello"))
+            .expect("emphasized literal span should exist");
+
+        assert_eq!(emphasized_span.style.bg, Some(bg_added_emph()));
+        assert_eq!(
+            emphasized_span.style.fg, expected_str_fg,
+            "word-diff emphasis should keep syntax foreground color instead of flattening to theme fg"
+        );
+    }
+
+    #[test]
+    fn precompute_file_highlights_with_source_preserves_multiline_comment_across_hunks() {
+        let ss = crate::markdown::syntax::syntax_set();
+        let theme = crate::markdown::syntax::default_theme();
+        let syntax = find_syntax("file.rs", ss);
+        let source = "\
+// single-line comment
+fn normal() {}
+/* multiline block comment
+   line inside comment
+   modified comment line
+*/
+fn after() {}";
+        let hunks = vec![crate::types::DiffHunk {
+            header: "@@ -5,1 +5,1 @@".into(),
+            lines: vec![
+                DiffLine::Removed("   old comment line".into()),
+                DiffLine::Added("   modified comment line".into()),
+            ],
+        }];
+        let annotated = crate::pipeline::annotate::annotate_diff(
+            &hunks,
+            &crate::moved::MovedCodeMap::empty(),
+            0,
+            &[],
+            &[],
+            "file.rs",
+            false,
+            None,
+        );
+        let cold = precompute_file_highlights(&annotated, syntax, ss, &theme);
+        let warmed =
+            precompute_file_highlights_with_source(&annotated, syntax, ss, &theme, Some(source));
+
+        let mut comment_hl = HighlightLines::new(syntax, &theme);
+        let comment_fg = comment_hl
+            .highlight_line("/* inside */", ss)
+            .unwrap()
+            .into_iter()
+            .find(|(_, t)| t.contains("inside"))
+            .unwrap()
+            .0
+            .foreground;
+
+        // Index 1 is Removed, index 2 is Added inside the multiline block comment.
+        let warmed_removed_fg = warmed[1]
+            .iter()
+            .find(|(_, t)| t.contains("old"))
+            .unwrap()
+            .0
+            .foreground;
+        let warmed_added_fg = warmed[2]
+            .iter()
+            .find(|(_, t)| t.contains("modified"))
+            .unwrap()
+            .0
+            .foreground;
+        let cold_added_fg = cold[2]
+            .iter()
+            .find(|(_, t)| t.contains("modified"))
+            .unwrap()
+            .0
+            .foreground;
+
+        assert_eq!(warmed_removed_fg, comment_fg);
+        assert_eq!(warmed_added_fg, comment_fg);
+        assert_ne!(
+            cold_added_fg, comment_fg,
+            "without source warmup, syntect loses multiline comment state"
+        );
+    }
+
+    #[test]
+    fn diff_context_lines_are_gently_dimmed_relative_to_changed_lines() {
+        let app = crate::app::App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".to_string(),
+            repo: "repo".to_string(),
+        });
+        let syntax = find_syntax("file.rs", app.syntax_set());
+        let ctx_line = diff_line_to_line(
+            &DiffLine::Context("let value = 42;".into()),
+            None,
+            syntax,
+            &app,
+            false,
+            false,
+            false,
+            None,
+            false,
+        );
+        let added_line = diff_line_to_line(
+            &DiffLine::Added("let value = 42;".into()),
+            None,
+            syntax,
+            &app,
+            false,
+            false,
+            false,
+            None,
+            false,
+        );
+        let luma = |c: Color| match c {
+            Color::Rgb(r, g, b) => r as u32 * 299 + g as u32 * 587 + b as u32 * 114,
+            _ => 0,
+        };
+        let ctx_fg = ctx_line.spans[0].style.fg.unwrap();
+        let added_fg = added_line.spans[0].style.fg.unwrap();
+        assert!(
+            luma(ctx_fg) < luma(added_fg),
+            "expected context fg {ctx_fg:?} to be softer than added fg {added_fg:?}"
         );
     }
 }

@@ -126,7 +126,9 @@ mod state_view;
 
 #[allow(unused_imports)]
 pub(crate) use crate::markdown::syntax::{default_theme, find_syntax, resolve_theme, syntax_set};
-pub(crate) use crate::types::{expanded_context_range, expanded_context_window};
+pub(crate) use crate::types::{
+    expanded_context_range, expanded_context_window, tail_context_window,
+};
 #[allow(unused_imports)]
 pub(crate) use app_support::{
     BufferedTerminal, comment_draft_key, copy_to_clipboard, drain_stale_events,
@@ -769,6 +771,7 @@ struct UnifiedTotalKey {
 struct SideBySideTotalKey {
     annotation: AnnotatedDiffKey,
     panel_width: u16,
+    wrap_lines: bool,
 }
 
 type FileListCounts = Arc<Vec<(usize, usize)>>;
@@ -1255,6 +1258,7 @@ pub struct App {
     ci_filter_popup_index: usize,
     ci_filter_popup_pending: CiFilter,
     show_whitespace: bool,
+    diff_wrap_lines: bool,
     adaptive_context: bool,
     density_mode: DensityMode,
     /// Expanded density-fold runs keyed by (file_index, annotated line start).

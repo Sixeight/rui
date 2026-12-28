@@ -981,6 +981,13 @@ const HELP_REVIEW_FILE_LIST: &[HelpEntry] = &[
     .with_command(&[pk('v'), pk('m')]),
     entry(
         HelpCategory::Display,
+        "vw",
+        "Toggle diff line wrap",
+        "soft wrap long lines horizontal",
+    )
+    .with_command(&[pk('v'), pk('w')]),
+    entry(
+        HelpCategory::Display,
         "s",
         "Toggle file list sidebar",
         "hide show pane tree",
@@ -1525,6 +1532,13 @@ const HELP_REVIEW_DIFF: &[HelpEntry] = &[
         "render raw description",
     )
     .with_command(&[pk('v'), pk('m')]),
+    entry(
+        HelpCategory::Display,
+        "vw",
+        "Toggle diff line wrap",
+        "soft wrap long lines horizontal",
+    )
+    .with_command(&[pk('v'), pk('w')]),
     entry(
         HelpCategory::Display,
         "s",
@@ -2191,7 +2205,7 @@ const REVIEW_AGENT: [KeyHint; 7] = [
     },
 ];
 
-const REVIEW_VIEW: [KeyHint; 5] = [
+const REVIEW_VIEW: [KeyHint; 6] = [
     KeyHint {
         keys: "i",
         desc: "overview",
@@ -2211,6 +2225,10 @@ const REVIEW_VIEW: [KeyHint; 5] = [
     KeyHint {
         keys: "m",
         desc: "Markdown source/preview",
+    },
+    KeyHint {
+        keys: "w",
+        desc: "wrap lines",
     },
 ];
 
@@ -3093,7 +3111,7 @@ mod tests {
             let keys: Vec<_> = views.iter().map(|hint| hint.keys).collect();
             assert_eq!(
                 keys,
-                ["i", "c", "t", "l", "m"],
+                ["i", "c", "t", "l", "m", "w"],
                 "unexpected view hints for {context:?}"
             );
             assert!(

@@ -37,6 +37,7 @@ fn diff_viewport_height_for_rows(rows: u16, has_search_bar: bool, full_panel_inn
     inner_height.saturating_sub(1 + search_height).max(1) as usize
 }
 
+#[cfg(test)]
 fn unified_column_layout(
     file: &DiffFile,
     panel_width: u16,
@@ -269,7 +270,11 @@ impl App {
             };
             sbs
         } else {
-            let layout = unified_column_layout(&self.diff_files()[fi], panel_width);
+            let layout = crate::ui::review_view::unified_column_layout_with_wrap(
+                &self.diff_files()[fi],
+                panel_width,
+                self.diff_wrap_lines,
+            );
             let base_total = self
                 .get_cached_unified_total(
                     fi,

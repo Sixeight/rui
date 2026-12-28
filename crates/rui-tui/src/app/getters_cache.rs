@@ -527,6 +527,7 @@ impl App {
         let key = SideBySideTotalKey {
             annotation: self.annotation_key(self.diff_file_index),
             panel_width,
+            wrap_lines: self.diff_wrap_lines,
         };
         self.cached_sbs_total.borrow_mut().get(&key).copied()
     }
@@ -540,6 +541,7 @@ impl App {
         let key = SideBySideTotalKey {
             annotation: self.annotation_key(self.diff_file_index),
             panel_width,
+            wrap_lines: self.diff_wrap_lines,
         };
         self.cached_sbs_total.borrow_mut().insert(key, total);
     }

@@ -31,20 +31,20 @@ use crate::pipeline::density::{
 };
 use crate::pipeline::preprocess::preprocess_hunks;
 use crate::pipeline::types::{AnnotatedDiff, AnnotatedLineKind};
-use crate::types::expanded_context_window;
 use crate::types::{
     CommentTarget, CommentThread, DensityMode, DiffFile, DiffFocus, DiffLine, PendingReviewComment,
     format_datetime,
 };
+use crate::types::{expanded_context_range, expanded_context_window, tail_context_window};
 
 use super::diff_cursor_maps::{DiffCursorMaps, FoldPreviewTarget, MovedJumpTarget};
 use super::helpers::{
-    DiffFileTitleMeta, ci_annotation_count_for_file, contains_case_insensitive_lower,
-    cursor_highlight_line, diff_file_title_line, diff_search_line, display_file_path,
-    fold_peek_bar_colors, fold_peek_gutter, fold_peek_gutter_style, fold_peek_style,
-    fold_placeholder_gutter, fold_placeholder_style, highlight_search_in_line, hunk_func_name,
-    hunk_header_line_with_badge, hunk_review_hint_label, moved_block_label, moved_block_marker,
-    moved_line_no_marker, reaction_summary_spans, scroll_line_horizontal, selection_highlight_line,
+    DiffFileTitleMeta, ci_annotation_count_for_file, clip_line_horizontal,
+    contains_case_insensitive_lower, cursor_highlight_line, diff_file_title_line, diff_search_line,
+    display_file_path, fold_peek_bar_colors, fold_peek_gutter, fold_peek_gutter_style,
+    fold_peek_style, fold_placeholder_gutter, fold_placeholder_style, highlight_search_in_line,
+    hunk_func_name, hunk_header_line_with_badge_and_gap, hunk_review_hint_label, moved_block_label,
+    moved_block_marker, moved_line_no_marker, reaction_summary_spans, selection_highlight_line,
     unresolved_comment_count_for_file, wrap_line,
 };
 #[cfg(test)]
@@ -56,12 +56,12 @@ use super::syntax::{
     bg_gutter_added, bg_gutter_added_critical, bg_gutter_moved_added, bg_gutter_moved_removed,
     bg_gutter_removed, bg_gutter_removed_critical, bg_hidden_comment, bg_hunk_header,
     bg_moved_added, bg_moved_removed, bg_pending, bg_range_selection, bg_removed, brighten_color,
-    cursor_bg, diff_line_to_line, fg_comment_bar, fg_comment_body, fg_comment_border,
-    fg_comment_header, fg_gutter_added, fg_gutter_added_critical, fg_gutter_removed,
-    fg_gutter_removed_critical, fg_hidden_comment, fg_hunk_func, fg_hunk_sep, fg_line_number,
-    fg_ln_cursor, fg_pending_bar, fg_pending_body, fg_pending_border, fg_pending_header,
-    find_syntax, gutter_char_for_importance, precompute_file_highlights, review_border,
-    visualize_whitespace,
+    cached_highlight, cursor_bg, diff_line_to_line, fg_comment_bar, fg_comment_body,
+    fg_comment_border, fg_comment_header, fg_gutter_added, fg_gutter_added_critical,
+    fg_gutter_removed, fg_gutter_removed_critical, fg_hidden_comment, fg_hunk_func, fg_hunk_sep,
+    fg_line_number, fg_ln_cursor, fg_pending_bar, fg_pending_body, fg_pending_border,
+    fg_pending_header, find_syntax, gutter_char_for_importance,
+    precompute_file_highlights_with_source, review_border, visualize_whitespace,
 };
 
 pub(crate) const NARROW_UNIFIED_DIFF_WIDTH: u16 = 80;
@@ -79,7 +79,16 @@ pub(crate) struct UnifiedColumnLayout {
     pub(crate) code_wrap_width: Option<usize>,
 }
 
+#[cfg(test)]
 pub(crate) fn unified_column_layout(file: &DiffFile, panel_width: u16) -> UnifiedColumnLayout {
+    unified_column_layout_with_wrap(file, panel_width, false)
+}
+
+pub(crate) fn unified_column_layout_with_wrap(
+    file: &DiffFile,
+    panel_width: u16,
+    force_wrap: bool,
+) -> UnifiedColumnLayout {
     let has_old_lines = file.max_old_line > 0;
     let has_new_lines = file.max_new_line > 0;
     let ln_w = file.max_line().max(1).to_string().len();
@@ -92,7 +101,7 @@ pub(crate) fn unified_column_layout(file: &DiffFile, panel_width: u16) -> Unifie
     };
     let gutter_width: u16 = 1;
     let comment_wrap_width = panel_width.saturating_sub(2 + ln_col_width + gutter_width) as usize;
-    let code_wrap_width = narrow
+    let code_wrap_width = (narrow || force_wrap)
         .then(|| (panel_width.saturating_sub(2 + gutter_width + 1 + ln_col_width) as usize).max(1));
     UnifiedColumnLayout {
         ln_w,
@@ -103,7 +112,7 @@ pub(crate) fn unified_column_layout(file: &DiffFile, panel_width: u16) -> Unifie
     }
 }
 
-fn wrapped_code_row_count(text: &str, max_width: usize) -> usize {
+pub(super) fn wrapped_code_row_count(text: &str, max_width: usize) -> usize {
     use unicode_width::UnicodeWidthChar;
 
     if max_width == 0 || text.is_empty() {
@@ -123,7 +132,7 @@ fn wrapped_code_row_count(text: &str, max_width: usize) -> usize {
     rows
 }
 
-fn wrap_styled_code_line(line: Line<'static>, max_width: usize) -> Vec<Line<'static>> {
+pub(super) fn wrap_styled_code_line(line: Line<'static>, max_width: usize) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthChar;
 
     if max_width == 0 {
@@ -1252,6 +1261,36 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
         }
     }
 
+    if let Some(exp_lines) = expanded.get(&(file_index, hunk_count)) {
+        let hunks = expanded_hunks
+            .get_or_insert_with(|| preprocess_hunks(&file.hunks, view.diff_ignore_whitespace));
+        let exp_range = tail_context_window(hunks.as_ref(), exp_lines.len());
+        for i in 0..exp_lines.len() {
+            let row_idx = rows.len();
+            expanded_context_cursor_map.insert(row_idx, hunk_count);
+            let old_line = exp_range
+                .as_ref()
+                .map(|range| range.old_start + i)
+                .unwrap_or(i + 1);
+            let new_line = exp_range
+                .as_ref()
+                .map(|range| range.new_start + i)
+                .unwrap_or(i + 1);
+            push_plain(
+                &mut rows,
+                &mut cursor_targets,
+                &mut reaction_targets,
+                &mut moved_targets,
+                UnifiedRow::ExpandedContext {
+                    hunk_idx: hunk_count,
+                    line_offset: i,
+                    old_line,
+                    new_line,
+                },
+            );
+        }
+    }
+
     if file.truncated {
         push_plain(
             &mut rows,
@@ -1422,7 +1461,7 @@ fn render_unified(
         density_mode,
         density_fold_expanded: _,
         moved_code,
-        diff_ignore_whitespace: _,
+        diff_ignore_whitespace,
         show_whitespace,
         line_length_indicator,
         diff_comments,
@@ -1481,9 +1520,11 @@ fn render_unified(
     // O(log H) sticky hunk header lookup
     let first_header_at_or_after = hunk_header_rows
         .partition_point(|&(row_idx, _, _)| should_update_sticky_header(row_idx, pre_scroll));
-    let sticky_header_visible = hunk_header_rows
+    let top_row_is_hunk_header = hunk_header_rows
         .get(first_header_at_or_after)
-        .is_some_and(|&(row_idx, _, _)| row_idx < vis_end);
+        .is_some_and(|&(row_idx, _, _)| row_idx == pre_scroll);
+    let cursor_on_top_row = focused && diff_cursor == pre_scroll;
+    let show_sticky_header = !top_row_is_hunk_header && !cursor_on_top_row;
     let (sticky_header, sticky_breadcrumb) = if first_header_at_or_after > 0 {
         let (_, line_idx, hunk_idx) = hunk_header_rows[first_header_at_or_after - 1];
         (
@@ -1505,17 +1546,18 @@ fn render_unified(
     let expanded_ln_style = Style::default()
         .fg(crate::ui::theme::expanded_context_ln())
         .bg(expanded_bg);
-    let expanded_text_style = Style::default()
-        .fg(crate::ui::theme::expanded_context_fg())
-        .bg(expanded_bg);
 
     let vis_len = vis_end.saturating_sub(pre_scroll);
     let mut items: Vec<ListItem> = Vec::with_capacity(vis_len);
     let mut ln_items: Vec<ListItem> = Vec::with_capacity(vis_len);
-    let mut gutter_colors: Vec<Option<(Color, Color, &str)>> = Vec::with_capacity(vis_len);
+    let mut gutter_colors: Vec<Option<(Color, Color, &str, &str)>> = Vec::with_capacity(vis_len);
     let mut fold_anchor_cursor_map: HashMap<usize, (usize, usize)> = HashMap::new();
 
     let h_scroll = diff_h_scroll;
+    let code_col_width = area
+        .width
+        .saturating_sub(2 + gutter_width + 1 + ln_col_width) as usize;
+    let mut any_right_overflow = false;
     let cursor = diff_cursor;
     let sel_range = if focused {
         comment_selection_anchor.map(|a| (a.min(cursor), a.max(cursor)))
@@ -1810,7 +1852,8 @@ fn render_unified(
                     while gutter_colors.len() + 1 < ln_items.len() {
                         gutter_colors.push(None);
                     }
-                    gutter_colors.push(Some(fold_peek_bar_colors()));
+                    let (fg, bg, ch) = fold_peek_bar_colors();
+                    gutter_colors.push(Some((fg, bg, ch, " ")));
                 }
             }
             UnifiedRow::Substitution { summary } => {
@@ -1869,17 +1912,19 @@ fn render_unified(
                     expanded_ln_style
                 };
                 ln_items.push(ListItem::new(Span::styled(ln_text, ln_s)));
-                let text_s = if is_cursor {
-                    Style::default()
-                        .fg(crate::ui::theme::expanded_context_fg())
-                        .bg(cursor_bg())
+                let highlighted_spans =
+                    cached_highlight(&line_text, syntax, syntax_context, Some(expanded_bg), true);
+                let mut exp_spans = Vec::with_capacity(highlighted_spans.len() + 1);
+                exp_spans.push(Span::styled(" ", Style::default().bg(expanded_bg)));
+                exp_spans.extend(highlighted_spans);
+                let exp_line = Line::from(exp_spans);
+                let exp_line = if is_cursor {
+                    cursor_highlight_line(exp_line)
                 } else {
-                    expanded_text_style
+                    exp_line
                 };
-                let content = scroll_line_horizontal(
-                    Line::from(Span::styled(format!(" {line_text}"), text_s)),
-                    h_scroll,
-                );
+                let (content, overflow) = clip_line_horizontal(exp_line, h_scroll, code_col_width);
+                any_right_overflow |= overflow;
                 let mut exp_item = ListItem::new(content);
                 if is_cursor {
                     exp_item = exp_item.style(Style::default().bg(cursor_bg()));
@@ -1892,11 +1937,25 @@ fn render_unified(
             UnifiedRow::HunkHeader { line_idx, hunk_idx } => {
                 let aline = &annotated.lines[*line_idx];
                 fold_anchor_cursor_map.insert(current_idx, (aline.diff_idx, vis_offset));
-                let content_w = area.width.saturating_sub(2 + ln_col_width);
+                let content_w = area
+                    .width
+                    .saturating_sub(2 + gutter_width + 1 + ln_col_width);
                 let bc = hunk_breadcrumbs.get(*hunk_idx).and_then(|b| b.as_deref());
                 let header_badge = hunk_review_hints.get(*hunk_idx).copied().flatten();
-                let header_line =
-                    hunk_header_line_with_badge(&aline.content, content_w, bc, header_badge);
+                let effective_hunks = preprocess_hunks(&file.hunks, diff_ignore_whitespace);
+                let expanded_len = expanded_ranges
+                    .get(&(file_index, *hunk_idx))
+                    .map_or(0, Vec::len);
+                let hidden_gap = expanded_context_range(effective_hunks.as_ref(), *hunk_idx)
+                    .map(|r| r.count.saturating_sub(expanded_len))
+                    .filter(|&n| n > 0);
+                let header_line = hunk_header_line_with_badge_and_gap(
+                    &aline.content,
+                    content_w,
+                    bc,
+                    header_badge,
+                    hidden_gap,
+                );
                 let header_line = if is_selected {
                     selection_highlight_line(header_line, bg_range_selection())
                 } else if is_cursor {
@@ -1988,7 +2047,12 @@ fn render_unified(
                     }
                 };
                 let ln_text = if wrap_offset > 0 {
-                    " ".repeat(ln_col_width as usize)
+                    let w = (ln_col_width as usize).saturating_sub(1);
+                    if w > 0 {
+                        format!("{:>w$} ", "↪")
+                    } else {
+                        "↪".to_string()
+                    }
                 } else if aline.is_moved {
                     if let Some(partner) = moved_code.partner(file_index, aline.diff_idx) {
                         let ln_total = ln_col_width as usize;
@@ -2061,30 +2125,45 @@ fn render_unified(
                 let is_critical = imp == crate::pipeline::types::LineImportance::Critical;
                 let gutter_ch =
                     moved_gutter_char(&annotated.lines, line_idx, moved_code, file_index);
-                let gutter_color = match (aline.kind, aline.is_moved, is_critical) {
-                    (AnnotatedLineKind::Added, true, _) => {
-                        Some((crate::ui::theme::blue(), bg_gutter_moved_added(), gutter_ch))
+                let sign_ch = if wrap_offset > 0 {
+                    " "
+                } else {
+                    match aline.kind {
+                        AnnotatedLineKind::Added => "+",
+                        AnnotatedLineKind::Removed => "-",
+                        _ => " ",
                     }
+                };
+                let gutter_color = match (aline.kind, aline.is_moved, is_critical) {
+                    (AnnotatedLineKind::Added, true, _) => Some((
+                        crate::ui::theme::blue(),
+                        bg_gutter_moved_added(),
+                        gutter_ch,
+                        sign_ch,
+                    )),
                     (AnnotatedLineKind::Added, false, true) => Some((
                         fg_gutter_added_critical(),
                         bg_gutter_added_critical(),
                         gutter_ch,
+                        sign_ch,
                     )),
                     (AnnotatedLineKind::Added, false, false) => {
-                        Some((fg_gutter_added(), bg_gutter_added(), gutter_ch))
+                        Some((fg_gutter_added(), bg_gutter_added(), gutter_ch, sign_ch))
                     }
                     (AnnotatedLineKind::Removed, true, _) => Some((
                         crate::ui::theme::magenta(),
                         bg_gutter_moved_removed(),
                         gutter_ch,
+                        sign_ch,
                     )),
                     (AnnotatedLineKind::Removed, false, true) => Some((
                         fg_gutter_removed_critical(),
                         bg_gutter_removed_critical(),
                         gutter_ch,
+                        sign_ch,
                     )),
                     (AnnotatedLineKind::Removed, false, false) => {
-                        Some((fg_gutter_removed(), bg_gutter_removed(), gutter_ch))
+                        Some((fg_gutter_removed(), bg_gutter_removed(), gutter_ch, sign_ch))
                     }
                     _ => None,
                 };
@@ -2151,7 +2230,12 @@ fn render_unified(
                     };
                     let wrapped = match code_wrap_width {
                         Some(width) => wrap_styled_code_line(diff_line, width),
-                        None => vec![scroll_line_horizontal(diff_line, h_scroll)],
+                        None => {
+                            let (clipped, overflow) =
+                                clip_line_horizontal(diff_line, h_scroll, code_col_width);
+                            any_right_overflow |= overflow;
+                            vec![clipped]
+                        }
                     };
                     cached_wrapped_diff_line =
                         Some((line_idx, wrapped, is_match, is_focused_match));
@@ -2344,7 +2428,7 @@ fn render_unified(
     let gutter_items: Vec<ListItem> = gutter_colors
         .iter()
         .map(|color| match color {
-            Some((fg, bg, ch)) => {
+            Some((fg, bg, ch, _sign)) => {
                 ListItem::new(Span::styled(*ch, Style::default().fg(*fg).bg(*bg)))
             }
             None => ListItem::new(Span::raw(" ")),
@@ -2353,7 +2437,9 @@ fn render_unified(
     let gap_items: Vec<ListItem> = gutter_colors
         .iter()
         .map(|color| match color {
-            Some((_fg, bg, _ch)) => ListItem::new(Span::styled(" ", Style::default().bg(*bg))),
+            Some((fg, bg, _ch, sign)) => {
+                ListItem::new(Span::styled(*sign, Style::default().fg(*fg).bg(*bg)))
+            }
             None => ListItem::new(Span::raw(" ")),
         })
         .collect();
@@ -2377,7 +2463,7 @@ fn render_unified(
             frame,
             area,
             diff_h_scroll,
-            false,
+            any_right_overflow,
         );
     }
 
@@ -2386,7 +2472,7 @@ fn render_unified(
 
     // Sticky hunk header: overlay the function name at the top of the code area
     if let Some(header) = sticky_header
-        && !sticky_header_visible
+        && show_sticky_header
     {
         let display_name = sticky_breadcrumb.unwrap_or_else(|| hunk_func_name(header));
         if !display_name.is_empty() {
@@ -2987,6 +3073,123 @@ mod tests {
         assert!(
             rendered.contains("        return nil, err"),
             "expected expanded context tabs to render as 4 spaces each:\n{rendered}"
+        );
+        // Expanded context should be syntax-highlighted (e.g. Go keyword `return` differs from `err`).
+        let exp_row = (0..buf.area.height)
+            .find(|&y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("return nil, err")
+            })
+            .expect("expanded row should render");
+        let row_fgs: std::collections::HashSet<_> = (0..buf.area.width)
+            .filter_map(|x| {
+                let cell = &buf[(x, exp_row)];
+                (!cell.symbol().trim().is_empty()).then_some(cell.fg)
+            })
+            .collect();
+        assert!(
+            row_fgs.len() >= 2,
+            "expected syntax highlighting colors on expanded context row, got: {row_fgs:?}"
+        );
+        UNIFIED_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    #[test]
+    fn unified_wide_panel_shows_clip_marker_when_not_wrapped_and_wraps_when_forced() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = crate::app::App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".to_string(),
+            repo: "repo".to_string(),
+        });
+        let long_line = "x".repeat(120);
+        let patch = format!("@@ -1,1 +1,1 @@\n+{long_line}");
+        app.set_diff_files_for_test(vec![DiffFile::from_patch("src/long.rs", &patch, "added")]);
+
+        let mut terminal = Terminal::new(TestBackend::new(90, 8)).unwrap();
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let rendered: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains('▸'),
+            "expected inline right-clip marker on clipped line:\n{rendered}"
+        );
+        assert!(
+            rendered.contains('▶'),
+            "expected bottom-border right-overflow indicator:\n{rendered}"
+        );
+
+        let file = &app.diff_files()[0];
+        let unwrapped = unified_column_layout_with_wrap(file, 90, false);
+        let wrapped = unified_column_layout_with_wrap(file, 90, true);
+        assert_eq!(unwrapped.code_wrap_width, None);
+        assert!(wrapped.code_wrap_width.is_some());
+        UNIFIED_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    #[test]
+    fn unified_sticky_header_stays_visible_when_next_hunk_appears_below() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = crate::app::App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".to_string(),
+            repo: "repo".to_string(),
+        });
+        let patch = "\
+@@ -1,4 +1,4 @@ fn first_scope()
+ line1
+-old1
++new1
+ line2
+@@ -40,2 +40,2 @@ fn second_scope()
+-old2
++new2";
+        app.set_diff_files_for_test(vec![DiffFile::from_patch("src/lib.rs", patch, "modified")]);
+        // Scroll past first hunk header (row 0) while second hunk header is visible below.
+        app.set_diff_scroll_for_test(1);
+        app.set_diff_cursor_for_test(2);
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let rendered: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("↳ fn first_scope()"),
+            "expected sticky header for first_scope even when second_scope is visible below:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("⋯ 36 lines"),
+            "expected hidden gap count on second hunk header:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("▎-"),
+            "expected explicit '-' marker in unified gutter for removed lines:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("▎+"),
+            "expected explicit '+' marker in unified gutter for added lines:\n{rendered}"
         );
         UNIFIED_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
     }

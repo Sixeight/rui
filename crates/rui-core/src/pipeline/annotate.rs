@@ -7,7 +7,9 @@ use crate::types::{
     CommentThread, DiffHunk, DiffLine, DiffWalkItem, DiffWalkKind, PendingReviewComment, walk_diff,
 };
 
-use super::types::{AnnotatedDiff, AnnotatedLine, AnnotatedLineKind, LineImportance, PairedBlock};
+use super::types::{
+    AlignedRow, AnnotatedDiff, AnnotatedLine, AnnotatedLineKind, LineImportance, PairedBlock,
+};
 
 /// Pair removed/added lines within a contiguous block for word-diff.
 ///
@@ -18,6 +20,13 @@ pub fn pair_lines_in_block<'a>(
     removed: &'a [&'a str],
     added: &'a [&'a str],
 ) -> Vec<PairedLine<'a>> {
+    pair_lines_with_alignment(removed, added).0
+}
+
+fn pair_lines_with_alignment<'a>(
+    removed: &'a [&'a str],
+    added: &'a [&'a str],
+) -> (Vec<PairedLine<'a>>, Vec<AlignedRow>) {
     let mut result = Vec::with_capacity(removed.len() + added.len());
 
     // Skip word-diff pairing for large blocks (O(n²) per-line comparisons), and
@@ -41,10 +50,11 @@ pub fn pair_lines_in_block<'a>(
                 paired: None,
             });
         }
-        return result;
+        return (result, Vec::new());
     }
 
     let (removed_pairs, added_pairs) = align_lines_in_block(removed, added);
+    let aligned_rows = build_aligned_rows(&removed_pairs, added.len());
 
     for (j, rem) in removed.iter().enumerate() {
         let paired = removed_pairs[j].map(|idx| added[idx]);
@@ -64,6 +74,71 @@ pub fn pair_lines_in_block<'a>(
         });
     }
 
+    (result, aligned_rows)
+}
+
+/// Build monotonically ordered side-by-side `(removed_offset, added_offset)`
+/// slots so paired lines sit on the same horizontal row.
+fn build_aligned_rows(removed_pairs: &[Option<usize>], added_count: usize) -> Vec<AlignedRow> {
+    let pairs: Vec<(usize, usize)> = removed_pairs
+        .iter()
+        .enumerate()
+        .filter_map(|(r, a)| a.map(|a| (r, a)))
+        .collect();
+    let anchors = longest_monotonic_pairs(&pairs);
+
+    let mut rows = Vec::with_capacity(removed_pairs.len().max(added_count));
+    let mut r_cur = 0usize;
+    let mut a_cur = 0usize;
+
+    for (r, a) in anchors {
+        let dr = r - r_cur;
+        let da = a - a_cur;
+        for k in 0..dr.max(da) {
+            rows.push(((k < dr).then_some(r_cur + k), (k < da).then_some(a_cur + k)));
+        }
+        rows.push((Some(r), Some(a)));
+        r_cur = r + 1;
+        a_cur = a + 1;
+    }
+
+    let dr = removed_pairs.len() - r_cur;
+    let da = added_count - a_cur;
+    for k in 0..dr.max(da) {
+        rows.push(((k < dr).then_some(r_cur + k), (k < da).then_some(a_cur + k)));
+    }
+
+    rows
+}
+
+fn longest_monotonic_pairs(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let n = pairs.len();
+    let mut dp = vec![1usize; n];
+    let mut prev = vec![None; n];
+    let mut best_end = 0usize;
+
+    for i in 0..n {
+        for j in 0..i {
+            if pairs[j].1 < pairs[i].1 && dp[j] + 1 > dp[i] {
+                dp[i] = dp[j] + 1;
+                prev[i] = Some(j);
+            }
+        }
+        if dp[i] > dp[best_end] {
+            best_end = i;
+        }
+    }
+
+    let mut result = Vec::with_capacity(dp[best_end]);
+    let mut cur = Some(best_end);
+    while let Some(idx) = cur {
+        result.push(pairs[idx]);
+        cur = prev[idx];
+    }
+    result.reverse();
     result
 }
 
@@ -664,7 +739,8 @@ pub fn annotate_diff_with_test_flag(
                                 })
                                 .collect();
 
-                            let paired = pair_lines_in_block(&removed_strs, &added_strs);
+                            let (paired, aligned_rows) =
+                                pair_lines_with_alignment(&removed_strs, &added_strs);
 
                             // Try join-based reformat detection when:
                             // 1. All position-based pairs failed, OR
@@ -681,6 +757,7 @@ pub fn annotate_diff_with_test_flag(
                                 start: block_start,
                                 removed_count: removed_wis.len(),
                                 added_count: added_wis.len(),
+                                aligned_rows,
                             });
 
                             // Detect indent-only changes: all pairs differ only in leading whitespace
@@ -2589,5 +2666,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn build_aligned_rows_inserts_empty_slots_before_paired_lines() {
+        // 1 removed paired with added[2], with 2 newly added lines before it
+        let rows = build_aligned_rows(&[Some(2)], 3);
+        assert_eq!(
+            rows,
+            vec![(None, Some(0)), (None, Some(1)), (Some(0), Some(2))]
+        );
+    }
+
+    #[test]
+    fn build_aligned_rows_inserts_empty_slots_before_deleted_lines() {
+        // removed[1] paired with added[0], with 1 deleted line before it
+        let rows = build_aligned_rows(&[None, Some(0)], 1);
+        assert_eq!(rows, vec![(Some(0), None), (Some(1), Some(0))]);
+    }
+
+    #[test]
+    fn build_aligned_rows_preserves_monotonic_order_for_crossing_pairs() {
+        // Crossing pairs (0->2, 1->0, 2->1) must not reorder lines on either side
+        let rows = build_aligned_rows(&[Some(2), Some(0), Some(1)], 3);
+        let left_seq: Vec<usize> = rows.iter().filter_map(|(l, _)| *l).collect();
+        let right_seq: Vec<usize> = rows.iter().filter_map(|(_, r)| *r).collect();
+        assert_eq!(left_seq, vec![0, 1, 2]);
+        assert_eq!(right_seq, vec![0, 1, 2]);
+        // LIS chooses (1->0) and (2->1) so those two pairs align horizontally
+        assert!(rows.contains(&(Some(1), Some(0))));
+        assert!(rows.contains(&(Some(2), Some(1))));
     }
 }

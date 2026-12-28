@@ -313,6 +313,7 @@ mod tests {
             start: 0,
             removed_count: 1,
             added_count: 2,
+            aligned_rows: Vec::new(),
         });
 
         assert_eq!(

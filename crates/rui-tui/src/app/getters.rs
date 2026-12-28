@@ -103,6 +103,11 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_diff_cursor_for_test(&mut self, cursor: usize) {
+        self.diff_cursor = cursor;
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_pull_requests_for_test(&mut self, pull_requests: Vec<PullRequest>) {
         self.pull_requests = pull_requests;
         self.pr_version += 1;

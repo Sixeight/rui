@@ -16,6 +16,7 @@ struct LoadedAppConfig {
     hide_generated: bool,
     hide_resolved_comments: bool,
     density_mode: DensityMode,
+    diff_wrap_lines: bool,
 }
 
 impl App {
@@ -191,6 +192,7 @@ impl App {
             hide_generated: config.ui.review.hide_generated,
             hide_resolved_comments: config.ui.review.hide_resolved_comments,
             density_mode: config.ui.review.density,
+            diff_wrap_lines: config.ui.review.wrap_lines,
             config,
         }
     }
@@ -262,6 +264,7 @@ impl App {
             hide_generated,
             hide_resolved_comments,
             density_mode,
+            diff_wrap_lines,
         } = settings;
         let local_worktrees = local::list_worktrees(&local_repo);
         let resume_cwd = std::env::current_dir()
@@ -607,6 +610,7 @@ impl App {
             ci_filter_popup_index: 0,
             ci_filter_popup_pending: CiFilter::all(),
             show_whitespace: false,
+            diff_wrap_lines,
             adaptive_context: true,
             density_mode,
             density_fold_expanded: HashSet::new(),
@@ -685,6 +689,7 @@ impl App {
                 hide_generated: false,
                 hide_resolved_comments: true,
                 density_mode: DensityMode::Signal,
+                diff_wrap_lines: false,
             },
         );
         app.resume_cwd = app
@@ -1474,6 +1479,7 @@ mod tests {
                 hide_generated: false,
                 hide_resolved_comments: true,
                 density_mode: DensityMode::Signal,
+                diff_wrap_lines: false,
             },
         );
 

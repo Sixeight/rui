@@ -532,6 +532,17 @@ impl App {
             KeyCode::Char('m') => {
                 self.toggle_markdown_preview();
             }
+            KeyCode::Char('w') => {
+                crate::telemetry::record_action("toggle_diff_wrap_lines");
+                self.diff_wrap_lines = !self.diff_wrap_lines;
+                self.diff_h_scroll = 0;
+                let msg = if self.diff_wrap_lines {
+                    "Line wrap enabled"
+                } else {
+                    "Line wrap disabled"
+                };
+                self.set_flash_message(msg.to_string());
+            }
             _ => return false,
         }
 
@@ -1494,5 +1505,32 @@ mod tests {
         );
         assert!(app.collapsed_dirs.is_empty());
         assert_eq!(app.focused_dir, None);
+    }
+
+    #[test]
+    fn vw_toggles_diff_line_wrap_and_resets_horizontal_scroll() {
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp"),
+            owner: "o".into(),
+            repo: "r".into(),
+        });
+        app.screen = Screen::Review(0);
+        app.diff_h_scroll = 12;
+        assert!(!app.diff_wrap_lines());
+
+        app.pending_prefix = Some(PendingPrefix::View);
+        assert!(
+            app.handle_review_pending_v_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
+        assert!(app.diff_wrap_lines());
+        assert_eq!(app.diff_h_scroll(), 0);
+        assert_eq!(app.flash_message(), Some("Line wrap enabled"));
+
+        app.pending_prefix = Some(PendingPrefix::View);
+        assert!(
+            app.handle_review_pending_v_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE))
+        );
+        assert!(!app.diff_wrap_lines());
+        assert_eq!(app.flash_message(), Some("Line wrap disabled"));
     }
 }

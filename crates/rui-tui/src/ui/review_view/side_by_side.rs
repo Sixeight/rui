@@ -18,19 +18,19 @@ use crate::pipeline::density::{
 };
 use crate::pipeline::preprocess::preprocess_hunks;
 use crate::pipeline::types::{AnnotatedDiff, AnnotatedLine, AnnotatedLineKind, LineImportance};
-use crate::types::expanded_context_window;
 use crate::types::{
     CommentTarget, CommentThread, DensityMode, DiffFile, DiffFocus, PendingReviewComment,
     format_datetime,
 };
+use crate::types::{expanded_context_range, expanded_context_window, tail_context_window};
 
 use super::diff_cursor_maps::{DiffCursorMaps, FoldPreviewTarget, MovedJumpTarget};
 use super::helpers::{
-    DiffFileTitleMeta, app_diff_context_bar, ci_annotation_count_for_file,
+    DiffFileTitleMeta, app_diff_context_bar, ci_annotation_count_for_file, clip_line_horizontal,
     contains_case_insensitive_lower, cursor_highlight_line, diff_file_title_line, diff_search_line,
     display_file_path, fold_placeholder_gutter, highlight_search_in_line, hunk_review_hint_label,
     moved_block_label, moved_block_marker, moved_line_no_marker, reaction_summary_spans,
-    scroll_line_horizontal, selection_highlight_line, unresolved_comment_count_for_file,
+    selection_highlight_line, unresolved_comment_count_for_file,
 };
 use super::markdown::cached_markdown_to_lines;
 use super::syntax::{
@@ -38,8 +38,9 @@ use super::syntax::{
     bg_moved_removed, bg_pending, bg_range_selection, bg_removed, brighten_color, cursor_bg,
     fg_comment_bar, fg_comment_body, fg_comment_border, fg_comment_header, fg_line_number,
     fg_panel_separator, fg_pending_body, fg_pending_border, fg_pending_header, find_syntax,
-    precompute_file_highlights, review_border, side_cell_to_line,
+    precompute_file_highlights_with_source, review_border, side_cell_to_line,
 };
+use super::unified::{wrap_styled_code_line, wrapped_code_row_count};
 
 #[derive(Clone)]
 pub(super) enum SideCell {
@@ -50,10 +51,11 @@ pub(super) enum SideCell {
     Header(String),
     /// Collapsed density / indent / adaptive fold placeholder.
     Fold(String),
-    HunkHeader(String, Option<String>, Option<&'static str>),
+    HunkHeader(String, Option<String>, Option<&'static str>, Option<usize>),
     CommentLine(Line<'static>),
 }
 
+#[derive(Clone)]
 pub(super) struct SideBySideRow {
     pub(super) left: SideCell,
     pub(super) right: SideCell,
@@ -65,6 +67,22 @@ pub(super) struct SideBySideRow {
     pub(super) right_importance: LineImportance,
     pub(super) left_reformat_significant: bool,
     pub(super) right_reformat_significant: bool,
+    pub(super) wrap_offset: usize,
+}
+
+fn side_code_wrap_width(panel_width: u16, max_line: u64, wrap_lines: bool) -> Option<usize> {
+    if !wrap_lines {
+        return None;
+    }
+    let inner_w = panel_width.saturating_sub(2);
+    let half_w = inner_w.saturating_sub(1) / 2;
+    let ln_w = if max_line == 0 {
+        0
+    } else {
+        (max_line.to_string().len() + 1) as u16
+    };
+    let prefix = if ln_w > 0 { 2 + ln_w } else { 1 };
+    Some((half_w.saturating_sub(prefix) as usize).max(1))
 }
 
 struct SideLayoutSource<T> {
@@ -87,6 +105,7 @@ type OverviewMarkers = Arc<Vec<(usize, crate::ui::scrollbar::OverviewMark)>>;
 struct SideLayoutCache {
     source: SideLayoutSource<AnnotatedDiff>,
     breadcrumbs: Arc<Vec<Option<String>>>,
+    code_wrap_width: Option<usize>,
     rows: Arc<Vec<SideBySideRow>>,
     maps: DiffCursorMaps,
     diff_idx_map: Arc<HashMap<usize, usize>>,
@@ -110,11 +129,15 @@ fn cached_side_layout(
     annotated: &Arc<AnnotatedDiff>,
     breadcrumbs: &Arc<Vec<Option<String>>>,
     width: u16,
+    code_wrap_width: Option<usize>,
 ) -> Option<CachedSideLayout> {
     SIDE_LAYOUT_CACHE.with(|cache| {
         let cache = cache.borrow();
         let cache = cache.as_ref()?;
-        if cache.source.matches(annotated, width) && Arc::ptr_eq(&cache.breadcrumbs, breadcrumbs) {
+        if cache.source.matches(annotated, width)
+            && Arc::ptr_eq(&cache.breadcrumbs, breadcrumbs)
+            && cache.code_wrap_width == code_wrap_width
+        {
             Some((
                 Arc::clone(&cache.rows),
                 cache.maps.clone(),
@@ -134,7 +157,7 @@ fn build_side_layout_indices(
     let mut overview_markers = Vec::new();
     let mut hunk_header_rows = Vec::new();
     for (row_idx, row) in rows.iter().enumerate() {
-        if matches!(&row.left, SideCell::HunkHeader(_, _, _)) {
+        if matches!(&row.left, SideCell::HunkHeader(_, _, _, _)) {
             hunk_header_rows.push(row_idx);
         }
         if matches!(row.left, SideCell::CommentLine(_))
@@ -154,6 +177,7 @@ fn store_side_layout(
     annotated: Arc<AnnotatedDiff>,
     breadcrumbs: Arc<Vec<Option<String>>>,
     width: u16,
+    code_wrap_width: Option<usize>,
     rows: Arc<Vec<SideBySideRow>>,
     maps: DiffCursorMaps,
     diff_idx_map: Arc<HashMap<usize, usize>>,
@@ -165,6 +189,7 @@ fn store_side_layout(
         *cache.borrow_mut() = Some(SideLayoutCache {
             source: SideLayoutSource::new(annotated, width),
             breadcrumbs,
+            code_wrap_width,
             rows,
             maps,
             diff_idx_map,
@@ -177,7 +202,7 @@ fn store_side_layout(
 
 fn side_hunk_header_display_name(row: &SideBySideRow) -> Option<&str> {
     match &row.left {
-        SideCell::HunkHeader(header, breadcrumb, _) => breadcrumb
+        SideCell::HunkHeader(header, breadcrumb, _, _) => breadcrumb
             .as_deref()
             .or_else(|| Some(super::helpers::hunk_func_name(header)))
             .filter(|name| !name.is_empty()),
@@ -218,6 +243,7 @@ fn cluster_header_row(summary: &str) -> SideBySideRow {
         right_importance: LineImportance::High,
         left_reformat_significant: false,
         right_reformat_significant: false,
+        wrap_offset: 0,
     }
 }
 
@@ -266,6 +292,7 @@ fn push_moved_block_header(
                 right_importance: LineImportance::Low,
                 left_reformat_significant: false,
                 right_reformat_significant: false,
+                wrap_offset: 0,
             });
         }
         *row_count += 1;
@@ -340,6 +367,7 @@ fn signal_density_fold_row(first: &AnnotatedLine, lines: &[AnnotatedLine]) -> Si
         right_importance: LineImportance::Low,
         left_reformat_significant: false,
         right_reformat_significant: false,
+        wrap_offset: 0,
     }
 }
 
@@ -395,7 +423,7 @@ pub(super) fn side_cell_matches(cell: &SideCell, query_lower: &str) -> bool {
         | SideCell::Added(s, _)
         | SideCell::Header(s)
         | SideCell::Fold(s)
-        | SideCell::HunkHeader(s, _, _) => s,
+        | SideCell::HunkHeader(s, _, _, _) => s,
         SideCell::Empty | SideCell::CommentLine(_) => return false,
     };
     contains_case_insensitive_lower(text, query_lower)
@@ -442,6 +470,7 @@ fn comment_side_rows(
                 right_importance: LineImportance::High,
                 left_reformat_significant: false,
                 right_reformat_significant: false,
+                wrap_offset: 0,
             }
         } else {
             SideBySideRow {
@@ -455,6 +484,7 @@ fn comment_side_rows(
                 right_importance: LineImportance::High,
                 left_reformat_significant: false,
                 right_reformat_significant: false,
+                wrap_offset: 0,
             }
         }
     };
@@ -617,6 +647,7 @@ fn pending_comment_side_rows(
                 right_importance: LineImportance::High,
                 left_reformat_significant: false,
                 right_reformat_significant: false,
+                wrap_offset: 0,
             }
         } else {
             SideBySideRow {
@@ -630,6 +661,7 @@ fn pending_comment_side_rows(
                 right_importance: LineImportance::High,
                 left_reformat_significant: false,
                 right_reformat_significant: false,
+                wrap_offset: 0,
             }
         }
     };
@@ -721,6 +753,7 @@ fn expanded_context_row(line: &str, old_line: usize, new_line: usize) -> SideByS
         right_importance: LineImportance::High,
         left_reformat_significant: false,
         right_reformat_significant: false,
+        wrap_offset: 0,
     }
 }
 
@@ -735,6 +768,7 @@ struct SideLayoutInput<'a> {
     density_fold_expanded: &'a HashSet<(usize, usize)>,
     indent_fold_expanded: &'a HashSet<(usize, usize)>,
     moved_code: &'a MovedCodeMap,
+    code_wrap_width: Option<usize>,
 }
 
 fn build_side_by_side_layout(
@@ -1008,6 +1042,7 @@ fn build_side_by_side_layout(
                         right_importance: LineImportance::Low,
                         left_reformat_significant: false,
                         right_reformat_significant: false,
+                        wrap_offset: 0,
                     }
                 };
                 rows.push(row);
@@ -1043,6 +1078,7 @@ fn build_side_by_side_layout(
                         right_importance: LineImportance::High,
                         left_reformat_significant: false,
                         right_reformat_significant: false,
+                        wrap_offset: 0,
                     });
                 }
                 row_count += 1;
@@ -1087,6 +1123,7 @@ fn build_side_by_side_layout(
                         right_importance: LineImportance::Trivial,
                         left_reformat_significant: false,
                         right_reformat_significant: false,
+                        wrap_offset: 0,
                     });
                 }
                 row_count += 1;
@@ -1097,80 +1134,49 @@ fn build_side_by_side_layout(
 
             let rem_start = block.start;
             let add_start = block.start + block.removed_count;
-            let max_len = block.removed_count.max(block.added_count);
 
-            for i in 0..max_len {
-                let expanded_run = if i < block.removed_count {
-                    density_expanded_line_to_start.get(&(rem_start + i))
-                } else {
-                    None
-                }
-                .or_else(|| {
-                    if i < block.added_count {
-                        density_expanded_line_to_start.get(&(add_start + i))
-                    } else {
-                        None
-                    }
-                });
+            for (rem_offset, add_offset) in block.side_by_side_rows() {
+                let rem_idx = rem_offset.map(|o| rem_start + o);
+                let add_idx = add_offset.map(|o| add_start + o);
+                let expanded_run = rem_idx
+                    .and_then(|idx| density_expanded_line_to_start.get(&idx))
+                    .or_else(|| add_idx.and_then(|idx| density_expanded_line_to_start.get(&idx)));
                 if let Some(&run_start) = expanded_run {
                     density_fold_cursor_map.insert(row_count, (file_index, run_start));
                 }
                 if row_count >= vis_start && row_count < vis_end {
-                    let left = if i < block.removed_count {
-                        let al = &annotated.lines[rem_start + i];
-                        SideCell::Removed(al.content.clone(), al.paired_content.clone())
-                    } else {
-                        SideCell::Empty
+                    let left = match rem_idx {
+                        Some(idx) => {
+                            let al = &annotated.lines[idx];
+                            SideCell::Removed(al.content.clone(), al.paired_content.clone())
+                        }
+                        None => SideCell::Empty,
                     };
-                    let right = if i < block.added_count {
-                        let al = &annotated.lines[add_start + i];
-                        SideCell::Added(al.content.clone(), al.paired_content.clone())
-                    } else {
-                        SideCell::Empty
+                    let right = match add_idx {
+                        Some(idx) => {
+                            let al = &annotated.lines[idx];
+                            SideCell::Added(al.content.clone(), al.paired_content.clone())
+                        }
+                        None => SideCell::Empty,
                     };
                     rows.push(SideBySideRow {
                         left,
                         right,
-                        left_line_no: if i < block.removed_count {
-                            annotated.lines[rem_start + i].old_line
-                        } else {
-                            None
-                        },
-                        right_line_no: if i < block.added_count {
-                            annotated.lines[add_start + i].new_line
-                        } else {
-                            None
-                        },
-                        left_diff_idx: if i < block.removed_count {
-                            Some(annotated.lines[rem_start + i].diff_idx)
-                        } else {
-                            None
-                        },
-                        right_diff_idx: if i < block.added_count {
-                            Some(annotated.lines[add_start + i].diff_idx)
-                        } else {
-                            None
-                        },
-                        left_importance: if i < block.removed_count {
-                            annotated.lines[rem_start + i].importance
-                        } else {
-                            LineImportance::High
-                        },
-                        right_importance: if i < block.added_count {
-                            annotated.lines[add_start + i].importance
-                        } else {
-                            LineImportance::High
-                        },
-                        left_reformat_significant: if i < block.removed_count {
-                            annotated.lines[rem_start + i].is_reformat_significant
-                        } else {
-                            false
-                        },
-                        right_reformat_significant: if i < block.added_count {
-                            annotated.lines[add_start + i].is_reformat_significant
-                        } else {
-                            false
-                        },
+                        left_line_no: rem_idx.and_then(|idx| annotated.lines[idx].old_line),
+                        right_line_no: add_idx.and_then(|idx| annotated.lines[idx].new_line),
+                        left_diff_idx: rem_idx.map(|idx| annotated.lines[idx].diff_idx),
+                        right_diff_idx: add_idx.map(|idx| annotated.lines[idx].diff_idx),
+                        left_importance: rem_idx
+                            .map(|idx| annotated.lines[idx].importance)
+                            .unwrap_or(LineImportance::High),
+                        right_importance: add_idx
+                            .map(|idx| annotated.lines[idx].importance)
+                            .unwrap_or(LineImportance::High),
+                        left_reformat_significant: rem_idx
+                            .is_some_and(|idx| annotated.lines[idx].is_reformat_significant),
+                        right_reformat_significant: add_idx
+                            .is_some_and(|idx| annotated.lines[idx].is_reformat_significant),
+                        wrap_offset: 0,
                     });
                 }
                 // Record comment target for paired block row
@@ -1181,8 +1187,8 @@ fn build_side_by_side_layout(
                 while moved_targets.len() <= row_count {
                     moved_targets.push(None);
                 }
-                if i < block.added_count {
-                    if let Some(line) = annotated.lines[add_start + i].new_line {
+                if let Some(idx) = add_idx {
+                    if let Some(line) = annotated.lines[idx].new_line {
                         cursor_targets[row_count] = CommentTarget::Line {
                             path: file_path.clone(),
                             line,
@@ -1191,7 +1197,7 @@ fn build_side_by_side_layout(
                             start_side: None,
                         };
                     }
-                    let diff_idx = annotated.lines[add_start + i].diff_idx;
+                    let diff_idx = annotated.lines[idx].diff_idx;
                     diff_line_cursor_map.insert(diff_idx, row_count);
                     if let Some(partner) = input.moved_code.partner(file_index, diff_idx) {
                         moved_targets[row_count] = Some(MovedJumpTarget {
@@ -1199,8 +1205,8 @@ fn build_side_by_side_layout(
                             diff_idx: partner.partner_diff_idx,
                         });
                     }
-                } else if i < block.removed_count {
-                    if let Some(line) = annotated.lines[rem_start + i].old_line {
+                } else if let Some(idx) = rem_idx {
+                    if let Some(line) = annotated.lines[idx].old_line {
                         cursor_targets[row_count] = CommentTarget::Line {
                             path: file_path.clone(),
                             line,
@@ -1209,7 +1215,7 @@ fn build_side_by_side_layout(
                             start_side: None,
                         };
                     }
-                    let diff_idx = annotated.lines[rem_start + i].diff_idx;
+                    let diff_idx = annotated.lines[idx].diff_idx;
                     diff_line_cursor_map.insert(diff_idx, row_count);
                     if let Some(partner) = input.moved_code.partner(file_index, diff_idx) {
                         moved_targets[row_count] = Some(MovedJumpTarget {
@@ -1218,9 +1224,9 @@ fn build_side_by_side_layout(
                         });
                     }
                 }
-                if i < block.removed_count {
+                if let Some(idx) = rem_idx {
                     left_cursor_targets.resize(row_count + 1, CommentTarget::None);
-                    if let Some(line) = annotated.lines[rem_start + i].old_line {
+                    if let Some(line) = annotated.lines[idx].old_line {
                         left_cursor_targets[row_count] = CommentTarget::Line {
                             path: file_path.clone(),
                             line,
@@ -1233,8 +1239,8 @@ fn build_side_by_side_layout(
                 row_count += 1;
 
                 // Comments for removed line
-                if i < block.removed_count {
-                    let diff_idx = annotated.lines[rem_start + i].diff_idx;
+                if let Some(idx) = rem_idx {
+                    let diff_idx = annotated.lines[idx].diff_idx;
                     insert_comments(
                         &mut rows,
                         &mut row_count,
@@ -1247,8 +1253,8 @@ fn build_side_by_side_layout(
                     );
                 }
                 // Comments for added line
-                if i < block.added_count {
-                    let diff_idx = annotated.lines[add_start + i].diff_idx;
+                if let Some(idx) = add_idx {
+                    let diff_idx = annotated.lines[idx].diff_idx;
                     insert_comments(
                         &mut rows,
                         &mut row_count,
@@ -1296,6 +1302,7 @@ fn build_side_by_side_layout(
                         right_importance: LineImportance::High,
                         left_reformat_significant: false,
                         right_reformat_significant: false,
+                        wrap_offset: 0,
                     });
                 }
                 row_count += 1;
@@ -1317,6 +1324,7 @@ fn build_side_by_side_layout(
                                 right_importance: LineImportance::High,
                                 left_reformat_significant: false,
                                 right_reformat_significant: false,
+                                wrap_offset: 0,
                             });
                         }
                         row_count += 1;
@@ -1364,13 +1372,25 @@ fn build_side_by_side_layout(
                     );
                     if row_count >= vis_start && row_count < vis_end {
                         let header_badge = hunk_review_hints.get(hunk_count - 1).copied().flatten();
+                        let expanded_len = expanded
+                            .get(&(file_index, hunk_count - 1))
+                            .map_or(0, Vec::len);
+                        let hidden_gap = expanded_context_range(&hunks, hunk_count - 1)
+                            .map(|r| r.count.saturating_sub(expanded_len))
+                            .filter(|&n| n > 0);
                         rows.push(SideBySideRow {
                             left: SideCell::HunkHeader(
                                 aline.content.clone(),
                                 bc.clone(),
                                 header_badge,
+                                hidden_gap,
                             ),
-                            right: SideCell::HunkHeader(aline.content.clone(), bc, header_badge),
+                            right: SideCell::HunkHeader(
+                                aline.content.clone(),
+                                bc,
+                                header_badge,
+                                hidden_gap,
+                            ),
                             left_line_no: None,
                             right_line_no: None,
                             left_diff_idx: None,
@@ -1379,6 +1399,7 @@ fn build_side_by_side_layout(
                             right_importance: LineImportance::High,
                             left_reformat_significant: false,
                             right_reformat_significant: false,
+                            wrap_offset: 0,
                         });
                     }
                     row_count += 1;
@@ -1400,6 +1421,7 @@ fn build_side_by_side_layout(
                             right_importance: LineImportance::High,
                             left_reformat_significant: false,
                             right_reformat_significant: false,
+                            wrap_offset: 0,
                         });
                     }
                     while cursor_targets.len() <= row_count {
@@ -1450,6 +1472,7 @@ fn build_side_by_side_layout(
                             right_importance: LineImportance::High,
                             left_reformat_significant: false,
                             right_reformat_significant: false,
+                            wrap_offset: 0,
                         });
                     }
                     row_count += 1;
@@ -1481,6 +1504,7 @@ fn build_side_by_side_layout(
                             right_importance: aline.importance,
                             left_reformat_significant: false,
                             right_reformat_significant: false,
+                            wrap_offset: 0,
                         });
                     }
                     while cursor_targets.len() <= row_count {
@@ -1546,6 +1570,7 @@ fn build_side_by_side_layout(
                             right_importance: LineImportance::High,
                             left_reformat_significant: false,
                             right_reformat_significant: false,
+                            wrap_offset: 0,
                         });
                     }
                     while cursor_targets.len() <= row_count {
@@ -1590,6 +1615,32 @@ fn build_side_by_side_layout(
         }
     }
 
+    if let Some(exp_lines) = expanded.get(&(file_index, hunk_count)) {
+        let exp_range = tail_context_window(&hunks, exp_lines.len());
+        for (i, line) in exp_lines.iter().enumerate() {
+            expanded_context_cursor_map.insert(row_count, hunk_count);
+            if row_count >= vis_start && row_count < vis_end {
+                let old_line = exp_range
+                    .as_ref()
+                    .map(|range| range.old_start + i)
+                    .unwrap_or(i + 1);
+                let new_line = exp_range
+                    .as_ref()
+                    .map(|range| range.new_start + i)
+                    .unwrap_or(i + 1);
+                rows.push(expanded_context_row(line, old_line, new_line));
+            }
+            while cursor_targets.len() <= row_count {
+                cursor_targets.push(CommentTarget::None);
+                reaction_targets.push(None);
+            }
+            while moved_targets.len() <= row_count {
+                moved_targets.push(None);
+            }
+            row_count += 1;
+        }
+    }
+
     cursor_targets.truncate(row_count);
     left_cursor_targets.resize(row_count, CommentTarget::None);
     reaction_targets.truncate(row_count);
@@ -1608,9 +1659,136 @@ fn build_side_by_side_layout(
         diff_lines: Arc::new(diff_line_cursor_map),
         cluster_rows: Arc::new(cluster_cursor_rows),
     };
+    if let Some(wrap_width) = input.code_wrap_width
+        && vis_start == 0
+        && vis_end == usize::MAX
+    {
+        return expand_side_rows_for_wrap(rows, maps, wrap_width);
+    }
     (rows, row_count, maps)
 }
 
+fn expand_side_rows_for_wrap(
+    rows: Vec<SideBySideRow>,
+    maps: DiffCursorMaps,
+    wrap_width: usize,
+) -> (Vec<SideBySideRow>, usize, DiffCursorMaps) {
+    let mut expanded_rows = Vec::with_capacity(rows.len());
+    let mut old_to_new: Vec<(usize, usize)> = Vec::with_capacity(rows.len());
+
+    let mut comments = Vec::with_capacity(maps.comments.len());
+    let mut left_comments = Vec::with_capacity(maps.left_comments.len());
+    let mut reactions = Vec::with_capacity(maps.reactions.len());
+    let mut moved = Vec::with_capacity(maps.moved.len());
+
+    for (old_idx, row) in rows.into_iter().enumerate() {
+        let left_count =
+            side_cell_content(&row.left).map_or(1, |s| wrapped_code_row_count(s, wrap_width));
+        let right_count =
+            side_cell_content(&row.right).map_or(1, |s| wrapped_code_row_count(s, wrap_width));
+        let visual_count = left_count.max(right_count).max(1);
+        let new_start = expanded_rows.len();
+        old_to_new.push((new_start, visual_count));
+
+        let c_target = maps
+            .comments
+            .get(old_idx)
+            .cloned()
+            .unwrap_or(CommentTarget::None);
+        let lc_target = maps
+            .left_comments
+            .get(old_idx)
+            .cloned()
+            .unwrap_or(CommentTarget::None);
+        let r_target = maps.reactions.get(old_idx).cloned().flatten();
+        let m_target = maps.moved.get(old_idx).copied().flatten();
+
+        for k in 0..visual_count {
+            if k == 0 {
+                expanded_rows.push(row.clone());
+            } else {
+                let mut cont = row.clone();
+                cont.wrap_offset = k;
+                cont.left_line_no = None;
+                cont.right_line_no = None;
+                expanded_rows.push(cont);
+            }
+            comments.push(c_target.clone());
+            left_comments.push(lc_target.clone());
+            reactions.push(r_target.clone());
+            moved.push(m_target);
+        }
+    }
+
+    let remap_map = |orig: &HashMap<usize, usize>| -> HashMap<usize, usize> {
+        let mut out = HashMap::with_capacity(orig.len());
+        for (&old_row, &val) in orig {
+            if let Some(&(start, count)) = old_to_new.get(old_row) {
+                for r in start..start + count {
+                    out.insert(r, val);
+                }
+            }
+        }
+        out
+    };
+    let remap_pair_map = |orig: &HashMap<usize, (usize, usize)>| -> HashMap<usize, (usize, usize)> {
+        let mut out = HashMap::with_capacity(orig.len());
+        for (&old_row, &val) in orig {
+            if let Some(&(start, count)) = old_to_new.get(old_row) {
+                for r in start..start + count {
+                    out.insert(r, val);
+                }
+            }
+        }
+        out
+    };
+    let remap_preview_map =
+        |orig: &HashMap<usize, FoldPreviewTarget>| -> HashMap<usize, FoldPreviewTarget> {
+            let mut out = HashMap::with_capacity(orig.len());
+            for (&old_row, &val) in orig {
+                if let Some(&(start, count)) = old_to_new.get(old_row) {
+                    for r in start..start + count {
+                        out.insert(r, val);
+                    }
+                }
+            }
+            out
+        };
+
+    let diff_lines: HashMap<usize, usize> = maps
+        .diff_lines
+        .iter()
+        .filter_map(|(&diff_idx, &old_row)| {
+            old_to_new
+                .get(old_row)
+                .map(|&(new_start, _)| (diff_idx, new_start))
+        })
+        .collect();
+    let cluster_rows: Vec<usize> = maps
+        .cluster_rows
+        .iter()
+        .filter_map(|&old_row| old_to_new.get(old_row).map(|&(new_start, _)| new_start))
+        .collect();
+
+    let total = expanded_rows.len();
+    let new_maps = DiffCursorMaps {
+        hunk_header: Arc::new(remap_map(&maps.hunk_header)),
+        expanded_context: Arc::new(remap_map(&maps.expanded_context)),
+        density_fold: Arc::new(remap_pair_map(&maps.density_fold)),
+        fold_anchor: Arc::new(remap_pair_map(&maps.fold_anchor)),
+        indent_fold: Arc::new(remap_pair_map(&maps.indent_fold)),
+        fold_preview: Arc::new(remap_preview_map(&maps.fold_preview)),
+        comments: Arc::new(comments),
+        left_comments: Arc::new(left_comments),
+        reactions: Arc::new(reactions),
+        moved: Arc::new(moved),
+        diff_lines: Arc::new(diff_lines),
+        cluster_rows: Arc::new(cluster_rows),
+    };
+    (expanded_rows, total, new_maps)
+}
+
+#[cfg(test)]
 pub(super) fn build_side_by_side_from_annotated(
     annotated: &AnnotatedDiff,
     threads_slice: &[CommentThread],
@@ -1619,6 +1797,29 @@ pub(super) fn build_side_by_side_from_annotated(
     vis_end: usize,
     app: &App,
     hunk_breadcrumbs: &[Option<String>],
+) -> (Vec<SideBySideRow>, usize) {
+    build_side_by_side_from_annotated_with_wrap(
+        annotated,
+        threads_slice,
+        pending_slice,
+        vis_start,
+        vis_end,
+        app,
+        hunk_breadcrumbs,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_side_by_side_from_annotated_with_wrap(
+    annotated: &AnnotatedDiff,
+    threads_slice: &[CommentThread],
+    pending_slice: &[PendingReviewComment],
+    vis_start: usize,
+    vis_end: usize,
+    app: &App,
+    hunk_breadcrumbs: &[Option<String>],
+    code_wrap_width: Option<usize>,
 ) -> (Vec<SideBySideRow>, usize) {
     let input = SideLayoutInput {
         files: app.diff_files(),
@@ -1631,6 +1832,7 @@ pub(super) fn build_side_by_side_from_annotated(
         density_fold_expanded: app.density_fold_expanded(),
         indent_fold_expanded: app.indent_fold_expanded(),
         moved_code: app.moved_code(),
+        code_wrap_width,
     };
     let (rows, row_count, maps) = build_side_by_side_layout(
         annotated,
@@ -1664,6 +1866,7 @@ struct SideRowsView<'a> {
     scroll: usize,
     cursor: usize,
     h_scroll: usize,
+    code_wrap_width: Option<usize>,
     line_length_indicator: Option<usize>,
     selection_anchor: Option<usize>,
     moved_code: &'a MovedCodeMap,
@@ -1673,7 +1876,7 @@ fn render_side_rows(
     frame: &mut Frame,
     view: SideRowsView<'_>,
     content_area: ratatui::layout::Rect,
-) {
+) -> bool {
     let SideRowsView {
         file,
         file_index,
@@ -1693,6 +1896,7 @@ fn render_side_rows(
         scroll,
         cursor,
         h_scroll,
+        code_wrap_width,
         line_length_indicator,
         selection_anchor,
         moved_code,
@@ -1736,6 +1940,12 @@ fn render_side_rows(
     let mut right_ln_items: Vec<ListItem> = Vec::new();
     let mut right_items: Vec<ListItem> = Vec::new();
     let ln_style = Style::default().fg(fg_line_number());
+    let half_w_for_clip = content_area.width.saturating_sub(1) / 2;
+    let right_half_w_for_clip = content_area.width.saturating_sub(1 + half_w_for_clip);
+    let side_prefix_w = if ln_width > 0 { 2 + ln_width } else { 1 };
+    let left_code_w = (half_w_for_clip as usize).saturating_sub(side_prefix_w);
+    let right_code_w = (right_half_w_for_clip as usize).saturating_sub(side_prefix_w);
+    let mut any_right_overflow = false;
 
     for (vi, row) in visible_rows.iter().enumerate() {
         let is_cursor_line = focused && scroll + vi == cursor;
@@ -1797,7 +2007,9 @@ fn render_side_rows(
             right_pre,
             show_ws,
         );
-        if let Some(limit) = line_length_indicator {
+        if code_wrap_width.is_none()
+            && let Some(limit) = line_length_indicator
+        {
             if let Some(content) = side_cell_content(&row.left) {
                 left_line = append_line_length_marker(left_line, content, limit);
             }
@@ -1810,6 +2022,35 @@ fn render_side_rows(
         }
         if right_matches {
             right_line = highlight_search_in_line(right_line, diff_query, right_focused);
+        }
+        let mut left_has_wrap_cont = false;
+        let mut right_has_wrap_cont = false;
+        if let Some(wrap_w) = code_wrap_width {
+            if side_cell_content(&row.left).is_some() {
+                let wrapped = wrap_styled_code_line(left_line, wrap_w);
+                left_has_wrap_cont = row.wrap_offset > 0 && row.wrap_offset < wrapped.len();
+                left_line = wrapped.get(row.wrap_offset).cloned().unwrap_or_default();
+            } else if row.wrap_offset > 0 {
+                left_line = Line::default();
+            }
+            if side_cell_content(&row.right).is_some() {
+                let wrapped = wrap_styled_code_line(right_line, wrap_w);
+                right_has_wrap_cont = row.wrap_offset > 0 && row.wrap_offset < wrapped.len();
+                right_line = wrapped.get(row.wrap_offset).cloned().unwrap_or_default();
+            } else if row.wrap_offset > 0 {
+                right_line = Line::default();
+            }
+        } else {
+            if side_cell_content(&row.left).is_some() {
+                let (clipped, overflow) = clip_line_horizontal(left_line, h_scroll, left_code_w);
+                left_line = clipped;
+                any_right_overflow |= overflow;
+            }
+            if side_cell_content(&row.right).is_some() {
+                let (clipped, overflow) = clip_line_horizontal(right_line, h_scroll, right_code_w);
+                right_line = clipped;
+                any_right_overflow |= overflow;
+            }
         }
         let anchor = selection_anchor;
         let abs_line = scroll + vi;
@@ -1826,8 +2067,6 @@ fn render_side_rows(
             left_line = cursor_highlight_line(left_line);
             right_line = cursor_highlight_line(right_line);
         }
-        left_line = scroll_line_horizontal(left_line, h_scroll);
-        right_line = scroll_line_horizontal(right_line, h_scroll);
         let mut left_item = ListItem::new(left_line);
         let mut right_item = ListItem::new(right_line);
         if is_selected {
@@ -1879,7 +2118,13 @@ fn render_side_rows(
         if ln_width > 0 {
             let left_is_fold = matches!(&row.left, SideCell::Fold(_));
             let right_is_fold = matches!(&row.right, SideCell::Fold(_));
-            let left_ln_text = if left_is_fold {
+            let left_ln_text = if row.wrap_offset > 0 {
+                if left_has_wrap_cont {
+                    format!("{:>w$} ", "↪", w = ln_width.saturating_sub(1))
+                } else {
+                    " ".repeat(ln_width)
+                }
+            } else if left_is_fold {
                 fold_placeholder_gutter(ln_width as u16)
             } else if left_moved {
                 if let Some(di) = row.left_diff_idx {
@@ -1909,7 +2154,13 @@ fn render_side_rows(
                     None => " ".repeat(ln_width),
                 }
             };
-            let right_ln_text = if right_is_fold {
+            let right_ln_text = if row.wrap_offset > 0 {
+                if right_has_wrap_cont {
+                    format!("{:>w$} ", "↪", w = ln_width.saturating_sub(1))
+                } else {
+                    " ".repeat(ln_width)
+                }
+            } else if right_is_fold {
                 fold_placeholder_gutter(ln_width as u16)
             } else if right_moved {
                 if let Some(di) = row.right_diff_idx {
@@ -2041,12 +2292,28 @@ fn render_side_rows(
             };
             left_gutter_items.push(left_gutter_item);
             left_gap_items.push(match left_gutter {
-                Some((_, bg, _)) => ListItem::new(Span::styled(" ", Style::default().bg(bg))),
+                Some((fg, bg, _)) => {
+                    let sign =
+                        if row.wrap_offset == 0 && matches!(row.left, SideCell::Removed(_, _)) {
+                            "-"
+                        } else {
+                            " "
+                        };
+                    ListItem::new(Span::styled(sign, Style::default().fg(fg).bg(bg)))
+                }
                 None => ListItem::new(Span::raw(" ")),
             });
             right_gutter_items.push(right_gutter_item);
             right_gap_items.push(match right_gutter {
-                Some((_, bg, _)) => ListItem::new(Span::styled(" ", Style::default().bg(bg))),
+                Some((fg, bg, _)) => {
+                    let sign = if row.wrap_offset == 0 && matches!(row.right, SideCell::Added(_, _))
+                    {
+                        "+"
+                    } else {
+                        " "
+                    };
+                    ListItem::new(Span::styled(sign, Style::default().fg(fg).bg(bg)))
+                }
                 None => ListItem::new(Span::raw(" ")),
             });
         }
@@ -2123,10 +2390,12 @@ fn render_side_rows(
     }
 
     // Sticky hunk header: overlay the function name at the top when the header scrolled off
-    let has_hunk_header_visible = visible_rows
-        .iter()
-        .any(|r| matches!(&r.left, SideCell::HunkHeader(_, _, _)));
-    if !has_hunk_header_visible
+    let top_row_is_hunk_header = visible_rows
+        .first()
+        .is_some_and(|r| matches!(&r.left, SideCell::HunkHeader(_, _, _, _)));
+    let cursor_on_top_row = focused && cursor == scroll;
+    if !top_row_is_hunk_header
+        && !cursor_on_top_row
         && let Some(display_name) = sticky_hunk_header_indexed(all_rows, hunk_header_rows, scroll)
     {
         let sticky_bg = crate::ui::theme::surface_sticky();
@@ -2167,6 +2436,7 @@ fn render_side_rows(
             right_sticky,
         );
     }
+    any_right_overflow
 }
 
 pub(super) fn draw_side_by_side(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
@@ -2291,7 +2561,14 @@ pub(super) fn draw_side_by_side(frame: &mut Frame, app: &App, area: ratatui::lay
         } else if !focused {
             Arc::new(Vec::new())
         } else {
-            let hl = precompute_file_highlights(&annotated, syntax, app.syntax_set(), app.theme());
+            let source = app.file_source_for_highlight(&file.path);
+            let hl = precompute_file_highlights_with_source(
+                &annotated,
+                syntax,
+                app.syntax_set(),
+                app.theme(),
+                source.as_deref(),
+            );
             let hl = Arc::new(hl);
             app.set_cached_file_highlights(file_index, Arc::clone(&hl));
             hl
@@ -2361,7 +2638,9 @@ pub(super) fn draw_side_by_side(frame: &mut Frame, app: &App, area: ratatui::lay
     .render(frame, area)
     .content;
 
-    let cached_layout = cached_side_layout(&annotated, &hunk_breadcrumbs, area.width);
+    let code_wrap_width = side_code_wrap_width(area.width, file.max_line(), app.diff_wrap_lines());
+    let cached_layout =
+        cached_side_layout(&annotated, &hunk_breadcrumbs, area.width, code_wrap_width);
     let pre_sbs_vis_h = content_area.height as usize;
     let (all_rows, diff_idx_map, overview_markers, hunk_header_rows) =
         if let Some((rows, maps, diff_idx_map, overview_markers, hunk_header_rows)) = cached_layout
@@ -2370,7 +2649,7 @@ pub(super) fn draw_side_by_side(frame: &mut Frame, app: &App, area: ratatui::lay
             (rows, diff_idx_map, overview_markers, hunk_header_rows)
         } else {
             let diff_idx_map = Arc::new(build_diff_idx_map(&annotated));
-            let (rows, _) = build_side_by_side_from_annotated(
+            let (rows, _) = build_side_by_side_from_annotated_with_wrap(
                 &annotated,
                 threads_slice,
                 pending_slice,
@@ -2378,12 +2657,14 @@ pub(super) fn draw_side_by_side(frame: &mut Frame, app: &App, area: ratatui::lay
                 usize::MAX,
                 app,
                 &hunk_breadcrumbs,
+                code_wrap_width,
             );
             let rows = Arc::new(rows);
             let (overview_markers, hunk_header_rows) = store_side_layout(
                 Arc::clone(&annotated),
                 Arc::clone(&hunk_breadcrumbs),
                 area.width,
+                code_wrap_width,
                 Arc::clone(&rows),
                 app.diff_cursor_maps(),
                 Arc::clone(&diff_idx_map),
@@ -2395,7 +2676,7 @@ pub(super) fn draw_side_by_side(frame: &mut Frame, app: &App, area: ratatui::lay
     let scroll = app
         .diff_scroll()
         .min(total_lines.saturating_sub(pre_sbs_vis_h));
-    render_side_rows(
+    let any_right_overflow = render_side_rows(
         frame,
         SideRowsView {
             file,
@@ -2416,6 +2697,7 @@ pub(super) fn draw_side_by_side(frame: &mut Frame, app: &App, area: ratatui::lay
             scroll,
             cursor: app.diff_cursor(),
             h_scroll: app.diff_h_scroll(),
+            code_wrap_width,
             line_length_indicator: app.line_length_indicator(),
             selection_anchor: app.comment_selection_anchor(),
             moved_code: app.moved_code(),
@@ -2432,12 +2714,14 @@ pub(super) fn draw_side_by_side(frame: &mut Frame, app: &App, area: ratatui::lay
         focused,
         &overview_markers,
     );
-    crate::ui::scrollbar::render_horizontal_scroll_indicators(
-        frame,
-        area,
-        app.diff_h_scroll(),
-        false,
-    );
+    if code_wrap_width.is_none() {
+        crate::ui::scrollbar::render_horizontal_scroll_indicators(
+            frame,
+            area,
+            app.diff_h_scroll(),
+            any_right_overflow,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2464,14 +2748,17 @@ mod tests {
             Arc::clone(&annotated),
             Arc::clone(&breadcrumbs),
             120,
+            None,
             Arc::new(Vec::new()),
             app.diff_cursor_maps(),
             Arc::clone(&diff_idx_map),
         );
 
-        let (_, _, cached_index, _, _) = cached_side_layout(&annotated, &breadcrumbs, 120).unwrap();
+        let (_, _, cached_index, _, _) =
+            cached_side_layout(&annotated, &breadcrumbs, 120, None).unwrap();
         assert!(Arc::ptr_eq(&cached_index, &diff_idx_map));
-        assert!(cached_side_layout(&annotated, &breadcrumbs, 80).is_none());
+        assert!(cached_side_layout(&annotated, &breadcrumbs, 80, None).is_none());
+        assert!(cached_side_layout(&annotated, &breadcrumbs, 120, Some(40)).is_none());
         SIDE_LAYOUT_CACHE.with(|cache| *cache.borrow_mut() = None);
     }
 
@@ -2527,6 +2814,7 @@ mod tests {
             Arc::clone(&annotated),
             Arc::clone(&breadcrumbs),
             120,
+            None,
             Arc::new(Vec::new()),
             app.diff_cursor_maps(),
             diff_idx_map,
@@ -2539,6 +2827,7 @@ mod tests {
                     black_box(&annotated),
                     black_box(&breadcrumbs),
                     120,
+                    None,
                 ));
             }
             samples.push(started.elapsed().as_secs_f64() / 100_000.0);
@@ -2607,17 +2896,20 @@ mod tests {
             right_importance: LineImportance::High,
             left_reformat_significant: false,
             right_reformat_significant: false,
+            wrap_offset: 0,
         };
         let rows = vec![
             make_row(SideCell::HunkHeader(
                 "@@ first".to_string(),
                 Some("first_fn".to_string()),
                 None,
+                None,
             )),
             make_row(SideCell::Context("line".to_string())),
             make_row(SideCell::HunkHeader(
                 "@@ second".to_string(),
                 Some("second_fn".to_string()),
+                None,
                 None,
             )),
             make_row(SideCell::Context("line".to_string())),
@@ -2775,6 +3067,7 @@ mod tests {
                 start: 0,
                 removed_count: 1,
                 added_count: 1,
+                aligned_rows: Vec::new(),
             }],
             comment_map: HashMap::new(),
             pending_map: HashMap::new(),
@@ -2792,6 +3085,7 @@ mod tests {
             density_fold_expanded: app.density_fold_expanded(),
             indent_fold_expanded: app.indent_fold_expanded(),
             moved_code: app.moved_code(),
+            code_wrap_width: None,
         };
         let (_, _, maps) =
             build_side_by_side_layout(&annotated, &[], &[], 0, usize::MAX, &input, &[]);
@@ -3076,5 +3370,113 @@ mod tests {
             pending_comment_side_rows(&pending, 0, None)
         });
         assert_eq!(row_text(&nerd_rows), "│ \u{ea73} You (pending)");
+    }
+
+    #[test]
+    fn side_by_side_aligns_paired_lines_horizontally() {
+        let app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        let hunks = vec![crate::types::DiffHunk {
+            header: "@@ -10,1 +10,3 @@".into(),
+            lines: vec![
+                crate::types::DiffLine::Removed("    let result = compute_value(old_arg);".into()),
+                crate::types::DiffLine::Added("    let prep = setup();".into()),
+                crate::types::DiffLine::Added("    let extra = validate(&prep);".into()),
+                crate::types::DiffLine::Added("    let result = compute_value(new_arg);".into()),
+            ],
+        }];
+        let annotated = crate::pipeline::annotate::annotate_diff(
+            &hunks,
+            &MovedCodeMap::empty(),
+            0,
+            &[],
+            &[],
+            "src/lib.rs",
+            false,
+            None,
+        );
+        let input = SideLayoutInput {
+            files: app.diff_files(),
+            file_index: app.diff_file_index(),
+            comments_version: app.comments_version(),
+            syntax_ctx: (app.syntax_set(), app.theme()),
+            ignore_whitespace: app.diff_ignore_whitespace(),
+            expanded_ranges: app.expanded_ranges(),
+            density_mode: app.density_mode(),
+            density_fold_expanded: app.density_fold_expanded(),
+            indent_fold_expanded: app.indent_fold_expanded(),
+            moved_code: app.moved_code(),
+            code_wrap_width: None,
+        };
+        let (rows, _, _) =
+            build_side_by_side_layout(&annotated, &[], &[], 0, usize::MAX, &input, &[]);
+        // Row 0 is HunkHeader, rows 1..=3 are the paired block
+        assert_eq!(rows.len(), 4);
+        assert!(matches!(rows[1].left, SideCell::Empty));
+        assert!(matches!(&rows[1].right, SideCell::Added(s, None) if s.contains("setup()")));
+        assert!(matches!(rows[2].left, SideCell::Empty));
+        assert!(matches!(&rows[2].right, SideCell::Added(s, None) if s.contains("validate")));
+        assert!(
+            matches!(&rows[3].left, SideCell::Removed(s, Some(_)) if s.contains("old_arg")),
+            "removed modified line should align with its paired added line"
+        );
+        assert!(
+            matches!(&rows[3].right, SideCell::Added(s, Some(_)) if s.contains("new_arg")),
+            "added modified line should align with its paired removed line"
+        );
+    }
+
+    #[test]
+    fn side_by_side_wrap_expands_long_lines_and_keeps_targets() {
+        let app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        let hunks = vec![crate::types::DiffHunk {
+            header: "@@ -1,1 +1,1 @@".into(),
+            lines: vec![
+                crate::types::DiffLine::Removed("short".into()),
+                crate::types::DiffLine::Added("abcdefghijklmnopqrstuvwxyz".into()),
+            ],
+        }];
+        let annotated = crate::pipeline::annotate::annotate_diff(
+            &hunks,
+            &MovedCodeMap::empty(),
+            0,
+            &[],
+            &[],
+            "src/lib.rs",
+            false,
+            None,
+        );
+        let input = SideLayoutInput {
+            files: app.diff_files(),
+            file_index: app.diff_file_index(),
+            comments_version: app.comments_version(),
+            syntax_ctx: (app.syntax_set(), app.theme()),
+            ignore_whitespace: app.diff_ignore_whitespace(),
+            expanded_ranges: app.expanded_ranges(),
+            density_mode: app.density_mode(),
+            density_fold_expanded: app.density_fold_expanded(),
+            indent_fold_expanded: app.indent_fold_expanded(),
+            moved_code: app.moved_code(),
+            code_wrap_width: Some(10),
+        };
+        let (rows, total, maps) =
+            build_side_by_side_layout(&annotated, &[], &[], 0, usize::MAX, &input, &[]);
+        // Row 0 is HunkHeader, rows 1..=3 are the 3 wrapped visual rows for 26 chars at width 10
+        assert_eq!(total, 4);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[1].wrap_offset, 0);
+        assert_eq!(rows[1].right_line_no, Some(1));
+        assert_eq!(rows[2].wrap_offset, 1);
+        assert_eq!(rows[2].right_line_no, None);
+        assert_eq!(rows[3].wrap_offset, 2);
+        assert_eq!(maps.comments[1], maps.comments[2]);
+        assert_eq!(maps.comments[1], maps.comments[3]);
     }
 }

@@ -475,12 +475,16 @@ fn agent_launch_state(
     }
 }
 
-fn delegated_task_prompt(owner: &str, repo: &str, task: &str) -> String {
+fn delegated_task_prompt(owner: &str, repo: &str, task: &str, is_claude: bool) -> String {
     let repo_agent = rui_core::background_agent::repo_agent_identity(owner, repo);
-    format!(
-        "{repo_agent} (rui's repo Agent) sends this task on the user's behalf. \
-         When you finish it or are blocked, reply to {repo_agent} with SendMessage.\n\n{task}"
-    )
+    if is_claude {
+        format!(
+            "{repo_agent} (rui's repo Agent) sends this task on the user's behalf. \
+             When you finish it or are blocked, reply to {repo_agent} with SendMessage.\n\n{task}"
+        )
+    } else {
+        format!("{repo_agent} (rui's repo Agent) sends this task on the user's behalf.\n\n{task}")
+    }
 }
 
 fn draft_place(comment: &crate::types::PendingReviewComment) -> String {
@@ -932,9 +936,10 @@ impl App {
                     None => {
                         // The agent runs in the PR's checkout, so the user approves each launch.
                         self.remote_navigation_allowed()?;
+                        let is_claude = self.agent_backend_spec().cli.is_claude();
                         let prompt = instruction
                             .as_deref()
-                            .map(|text| delegated_task_prompt(&key.0, &key.1, text))
+                            .map(|text| delegated_task_prompt(&key.0, &key.1, text, is_claude))
                             .unwrap_or_default();
                         self.clear_agent_instruction_targets();
                         self.agent_instruction_launch_target =
@@ -2243,6 +2248,19 @@ mod tests {
             "{prompt}"
         );
         assert!(prompt.contains("SendMessage"), "{prompt}");
+    }
+
+    #[test]
+    fn pr_agent_omits_send_message_prompt_for_non_claude_agent() {
+        let mut codex_fixture = fixture("pr-agent-codex");
+        let codex_app = &mut codex_fixture.app;
+        codex_app.local_mode = false;
+        codex_app.config.agent.command = vec!["codex".into()];
+        let mut codex_bg = BgTasks::default();
+        codex_app.apply_remote_command(ask_pr_agent(2, Some("Fix CI")), &mut codex_bg);
+        let codex_prompt = textarea_text(&codex_app.agent_instruction);
+        assert!(codex_prompt.ends_with("Fix CI"), "{codex_prompt}");
+        assert!(!codex_prompt.contains("SendMessage"), "{codex_prompt}");
     }
 
     #[test]

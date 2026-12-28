@@ -1,6 +1,8 @@
+pub mod agent_cli;
 pub mod background_agent;
 pub mod blob_url;
 pub mod codeowners;
+pub mod command_agent;
 pub mod definition;
 pub mod diff_analysis;
 pub mod github;
@@ -23,4 +25,5 @@ pub mod task_log;
 pub mod telemetry;
 pub mod terminal_text;
 pub mod timeline;
+pub mod tmux_agent;
 pub mod types;

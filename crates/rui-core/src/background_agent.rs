@@ -87,26 +87,67 @@ pub enum AgentBackendKind {
     Auto,
     Rex,
     Claude,
+    Tmux,
+    Command,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentBackendSpec {
+    pub backend: AgentBackendKind,
+    pub backend_command: Vec<String>,
+    pub cli: crate::agent_cli::AgentCliConfig,
 }
 
 pub fn resolve_backend_kind(kind: AgentBackendKind, rex_available: bool) -> AgentBackendKind {
-    match kind {
+    resolve_backend_spec_kind(
+        &AgentBackendSpec {
+            backend: kind,
+            ..Default::default()
+        },
+        rex_available,
+    )
+}
+
+pub fn resolve_backend_spec_kind(spec: &AgentBackendSpec, rex_available: bool) -> AgentBackendKind {
+    match spec.backend {
         AgentBackendKind::Auto => {
-            if rex_available {
+            if !spec.backend_command.is_empty() {
+                AgentBackendKind::Command
+            } else if rex_available {
                 AgentBackendKind::Rex
-            } else {
+            } else if spec.cli.is_claude() {
                 AgentBackendKind::Claude
+            } else {
+                AgentBackendKind::Tmux
             }
         }
         other => other,
     }
 }
 
-pub fn agent_backend_for(kind: AgentBackendKind) -> Box<dyn AgentBackend> {
-    match resolve_backend_kind(kind, crate::rex_client::RexEndpoint::is_available_fast()) {
-        AgentBackendKind::Rex => Box::new(crate::rex_agent::RexAgentBackend::default()),
-        AgentBackendKind::Claude | AgentBackendKind::Auto => Box::new(ClaudeCode::default()),
+pub fn agent_backend_for_spec(spec: &AgentBackendSpec) -> Box<dyn AgentBackend> {
+    match resolve_backend_spec_kind(spec, crate::rex_client::RexEndpoint::is_available_fast()) {
+        AgentBackendKind::Rex => Box::new(crate::rex_agent::RexAgentBackend::with_cli(
+            spec.cli.clone(),
+        )),
+        AgentBackendKind::Claude | AgentBackendKind::Auto => {
+            Box::new(ClaudeCode::with_cli(spec.cli.clone()))
+        }
+        AgentBackendKind::Tmux => Box::new(crate::tmux_agent::TmuxAgentBackend::with_cli(
+            spec.cli.clone(),
+        )),
+        AgentBackendKind::Command => Box::new(crate::command_agent::CommandAgentBackend::new(
+            spec.backend_command.clone(),
+            spec.cli.clone(),
+        )),
     }
+}
+
+pub fn agent_backend_for(kind: AgentBackendKind) -> Box<dyn AgentBackend> {
+    agent_backend_for_spec(&AgentBackendSpec {
+        backend: kind,
+        ..Default::default()
+    })
 }
 
 pub fn agent_backend() -> Box<dyn AgentBackend> {
@@ -115,17 +156,41 @@ pub fn agent_backend() -> Box<dyn AgentBackend> {
 
 pub struct ClaudeCode {
     program: PathBuf,
+    cli: crate::agent_cli::AgentCliConfig,
     launch_lock: PathBuf,
 }
 
 impl Default for ClaudeCode {
     fn default() -> Self {
+        Self::with_cli(crate::agent_cli::AgentCliConfig::default())
+    }
+}
+
+impl ClaudeCode {
+    pub fn with_cli(cli: crate::agent_cli::AgentCliConfig) -> Self {
+        let program = cli
+            .command
+            .first()
+            .filter(|program| !program.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("claude"));
         Self {
-            program: "claude".into(),
+            program,
+            cli,
             launch_lock: crate::paths::cache_dir()
                 .unwrap_or_else(|| PathBuf::from(".cache/rui"))
                 .join("background-agents.launch.lock"),
         }
+    }
+
+    fn ensure_claude_cli(&self) -> Result<()> {
+        if !self.cli.is_claude() {
+            bail!(
+                "Claude native background backend only supports the Claude CLI (configured: {}); set [agent].backend = \"rex\", \"tmux\", or \"command\" to use another agent",
+                self.cli.resolved_preset().label()
+            );
+        }
+        Ok(())
     }
 }
 
@@ -293,6 +358,7 @@ impl ClaudeCode {
     }
 
     fn listing(&self) -> Result<String> {
+        self.ensure_claude_cli()?;
         let mut command = self.command();
         command.args(["agents", "--json", "--all"]);
         let json = checked_output(run_claude_output(
@@ -454,7 +520,13 @@ impl ClaudeCode {
         status: &Path,
         prompt: &str,
     ) -> Result<OneShotAgentCommand> {
-        one_shot_repo_agent_command(&self.program, owner, repo, checkout, status, prompt)
+        if self.cli.command.is_empty() && self.cli.one_shot_command.is_empty() {
+            crate::agent_cli::AgentCliConfig::claude(&self.program)
+                .build_one_shot_command(owner, repo, checkout, status, prompt)
+        } else {
+            self.cli
+                .build_one_shot_command(owner, repo, checkout, status, prompt)
+        }
     }
 
     fn launch_named_agent(
@@ -465,6 +537,7 @@ impl ClaudeCode {
         mcp_config: Option<&str>,
         initial_prompt: Option<&str>,
     ) -> Result<LaunchedAgent> {
+        self.ensure_claude_cli()?;
         let _lock = self.lock_sessions()?;
         let mut identity = identity;
         let mut existing = self.session(&identity)?;
@@ -512,6 +585,9 @@ impl ClaudeCode {
         command
             .current_dir(worktree)
             .args(["--bg", "--name", &identity]);
+        if let Some(extra) = self.cli.command.get(1..) {
+            command.args(extra);
+        }
         if let Some(config) = mcp_config {
             command.arg("--mcp-config").arg(config);
         }
@@ -619,6 +695,56 @@ mod native_session_tests {
     }
 
     #[test]
+    fn resolve_backend_spec_kind_selects_command_rex_claude_or_tmux() {
+        let mut spec = AgentBackendSpec::default();
+        assert_eq!(
+            resolve_backend_spec_kind(&spec, true),
+            AgentBackendKind::Rex
+        );
+        assert_eq!(
+            resolve_backend_spec_kind(&spec, false),
+            AgentBackendKind::Claude
+        );
+
+        // Non-Claude CLI falls back to tmux when Rex is unavailable.
+        spec.cli.command = vec!["codex".into()];
+        assert_eq!(
+            resolve_backend_spec_kind(&spec, true),
+            AgentBackendKind::Rex
+        );
+        assert_eq!(
+            resolve_backend_spec_kind(&spec, false),
+            AgentBackendKind::Tmux
+        );
+
+        // External backend_command takes precedence on auto.
+        spec.backend_command = vec!["my-backend".into()];
+        assert_eq!(
+            resolve_backend_spec_kind(&spec, true),
+            AgentBackendKind::Command
+        );
+
+        // Explicit backend always wins.
+        spec.backend = AgentBackendKind::Tmux;
+        assert_eq!(
+            resolve_backend_spec_kind(&spec, true),
+            AgentBackendKind::Tmux
+        );
+    }
+
+    #[test]
+    fn claude_backend_rejects_non_claude_cli_preset_with_clear_guidance() {
+        let backend = ClaudeCode::with_cli(crate::agent_cli::AgentCliConfig {
+            preset: crate::agent_cli::AgentCliPreset::Codex,
+            command: vec!["codex".into()],
+            one_shot_command: Vec::new(),
+        });
+        let err = backend.sessions().unwrap_err().to_string();
+        assert!(err.contains("Claude native background backend"), "{err}");
+        assert!(err.contains("tmux"), "{err}");
+    }
+
+    #[test]
     fn background_agent_merge_targets_decode_repo_names_without_accepting_paths() {
         assert_eq!(
             agent_pull_request(&agent_identity("owner", "repo.name_with-hyphens", 42)),
@@ -686,6 +812,7 @@ mod command_tests {
         let dir = tempfile::tempdir().unwrap();
         let claude = ClaudeCode {
             program: dir.path().join("nonexistent-claude-binary"),
+            cli: crate::agent_cli::AgentCliConfig::default(),
             launch_lock: dir.path().join("launch.lock"),
         };
 
@@ -765,6 +892,7 @@ esac
             std::fs::write(dir.path().join("registered.json"), registered.to_string()).unwrap();
             let claude = ClaudeCode {
                 program,
+                cli: crate::agent_cli::AgentCliConfig::default(),
                 launch_lock: dir.path().join("launch.lock"),
             };
             Self { dir, claude }
@@ -852,6 +980,7 @@ esac
         assert!(fixture.claude.agent_statuses().unwrap().is_empty());
         let restarted = ClaudeCode {
             program: fixture.claude.program.clone(),
+            cli: crate::agent_cli::AgentCliConfig::default(),
             launch_lock: fixture.claude.launch_lock.clone(),
         };
         assert!(restarted.available_agents().unwrap().is_empty());
@@ -1384,6 +1513,56 @@ esac
             .unwrap();
         assert!(error.to_string().contains("Workspace not trusted"));
     }
+
+    #[test]
+    fn claude_backend_forwards_extra_cli_arguments_on_launch() {
+        let mut fixture = Fixture::new();
+        fixture.claude.cli = crate::agent_cli::AgentCliConfig {
+            preset: crate::agent_cli::AgentCliPreset::Claude,
+            command: vec![
+                fixture.claude.program.to_string_lossy().into_owned(),
+                "--model".into(),
+                "my-model".into(),
+            ],
+            one_shot_command: Vec::new(),
+        };
+        fixture
+            .claude
+            .launch_with_initial_prompt("owner", "repo", 1, fixture.dir.path(), "feature", None)
+            .unwrap();
+        let args = std::fs::read_to_string(fixture.dir.path().join("launch-args")).unwrap();
+        assert!(
+            args.starts_with("--bg\n--name\nrui-agent-owner/repo-1\n--model\nmy-model\n"),
+            "{args}"
+        );
+    }
+
+    #[test]
+    fn non_claude_system_prompts_omit_claude_specific_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let rui = PathBuf::from("/usr/local/bin/rui");
+        let status = dir.path().join("status.json");
+
+        let pr_prompt = pr_agent_system_prompt_for("owner", "repo", 1, dir.path(), "feat", false);
+        assert!(!pr_prompt.contains("SendMessage"), "{pr_prompt}");
+
+        let repo_prompt =
+            repo_agent_system_prompt_for(&rui, "owner", "repo", dir.path(), &status, false);
+        assert!(!repo_prompt.contains("SendMessage"), "{repo_prompt}");
+        assert!(!repo_prompt.contains("Monitor"), "{repo_prompt}");
+        assert!(
+            repo_prompt.contains("events --repo owner/repo"),
+            "{repo_prompt}"
+        );
+
+        let one_shot_prompt =
+            one_shot_repo_agent_system_prompt_for("owner", "repo", dir.path(), &status, false);
+        assert!(
+            !one_shot_prompt.contains("SendMessage"),
+            "{one_shot_prompt}"
+        );
+        assert!(!one_shot_prompt.contains("Monitor"), "{one_shot_prompt}");
+    }
 }
 
 pub(crate) fn worktree_agent_system_prompt(worktree: &Path, branch: &str) -> String {
@@ -1403,17 +1582,35 @@ pub(crate) fn pr_agent_system_prompt(
     worktree: &Path,
     branch: &str,
 ) -> String {
-    format!(
+    pr_agent_system_prompt_for(owner, repo, number, worktree, branch, true)
+}
+
+pub(crate) fn pr_agent_system_prompt_for(
+    owner: &str,
+    repo: &str,
+    number: u64,
+    worktree: &Path,
+    branch: &str,
+    is_claude: bool,
+) -> String {
+    let base = format!(
         "Target PR: https://github.com/{owner}/{repo}/pull/{number}\n\
          Branch: {branch}\n\
          Worktree: {}\n\
          Work in this existing PR checkout and preserve its local changes. \
          Do not create another worktree or switch branches unless the user explicitly requests it. \
-         If the checkout does not match the target PR branch, stop and report the mismatch. \
-         rui's repo Agent (session {}) may send you tasks from the user with SendMessage; when you finish one or are blocked, reply to that session with SendMessage.",
-        worktree.display(),
-        repo_agent_identity(owner, repo)
-    )
+         If the checkout does not match the target PR branch, stop and report the mismatch.",
+        worktree.display()
+    );
+    if is_claude {
+        format!(
+            "{base} \
+             rui's repo Agent (session {}) may send you tasks from the user with SendMessage; when you finish one or are blocked, reply to that session with SendMessage.",
+            repo_agent_identity(owner, repo)
+        )
+    } else {
+        base
+    }
 }
 
 pub(crate) fn repo_agent_system_prompt(
@@ -1423,65 +1620,82 @@ pub(crate) fn repo_agent_system_prompt(
     checkout: &Path,
     status: &Path,
 ) -> String {
-    let common = repo_agent_common_prompt(owner, repo, checkout, status);
-    format!(
-        "{common} \
-         When the user asks for work on a PR (code changes, fixing CI, addressing review comments, investigating its code in its checkout), delegate it to that PR's own agent: \
-         call pr_agent with the task as instruction, or SendMessage the task to the session it names when it says not_sent, then relay the agent's reply to the user; do the PR work yourself only if the user asks. \
-         They need rui to be running. \
-         When the user gives you a standing rule about PR changes (for example, move PRs whose CI fails to a section, or mute bot updates), \
-         watch `{} events --repo {owner}/{repo}` with the Monitor tool (timeout_ms 1800000) and arm it again each time it expires. \
-         It prints one JSON line when PRs gain unseen changes (`changed`, with PR numbers and change kinds), enter rui's list (`opened`), or leave it (`left`), \
-         and it resumes where it stopped, so re-arming loses nothing. On each event, call list_prs and apply the user's rules. \
-         Your own mark_seen and set_muted calls do not raise events. Do not start the watch without such a rule, and stop it when the user withdraws the rule. \
-         Do not edit files, push, or comment on GitHub yourself unless the user explicitly asks.",
-        rui.display()
-    )
+    repo_agent_system_prompt_for(rui, owner, repo, checkout, status, true)
 }
 
-pub(crate) fn one_shot_repo_agent_command(
-    program: &Path,
+pub(crate) fn repo_agent_system_prompt_for(
+    rui: &Path,
     owner: &str,
     repo: &str,
     checkout: &Path,
     status: &Path,
-    prompt: &str,
-) -> Result<OneShotAgentCommand> {
-    if prompt.trim().is_empty() {
-        bail!("Give an instruction for the repo Agent");
-    }
-    let rui = installed_executable(
-        std::env::current_exe().context("Could not locate the rui executable")?,
-    );
-    let mcp_config = repo_agent_mcp_config(&rui, owner, repo);
+    is_claude: bool,
+) -> String {
     let common = repo_agent_common_prompt(owner, repo, checkout, status);
-    let system_prompt = format!(
-        "{common} \
-         You are running as a one-shot repo Agent for a single request and will exit after answering. \
-         When the user asks for work on a PR (code changes, fixing CI, addressing review comments, investigating its code in its checkout), \
-         you may call pr_agent once to ask rui to start that PR's agent, but do not wait for a SendMessage reply because this session exits after one turn. \
-         They need rui to be running. \
-         Do not start a Monitor watch for standing rules; tell the user to open the persistent repo Agent (Alt-r) for standing rules or multi-turn tasks. \
-         Keep your final response concise: rui shows it in the notification bar and saves it to Agent messages (H), \
-         so you do not need to call notify just to deliver your final answer. \
-         Do not edit files, push, or comment on GitHub yourself unless the user explicitly asks."
-    );
-    Ok(OneShotAgentCommand {
-        program: program.to_path_buf(),
-        args: vec![
-            "--print".into(),
-            "--no-session-persistence".into(),
-            "--mcp-config".into(),
-            mcp_config.to_string(),
-            "--allowedTools".into(),
-            "mcp__rui__*".into(),
-            "--append-system-prompt".into(),
-            system_prompt,
-            "--".into(),
-            prompt.to_string(),
-        ],
-        cwd: checkout.to_path_buf(),
-    })
+    if is_claude {
+        format!(
+            "{common} \
+             When the user asks for work on a PR (code changes, fixing CI, addressing review comments, investigating its code in its checkout), delegate it to that PR's own agent: \
+             call pr_agent with the task as instruction, or SendMessage the task to the session it names when it says not_sent, then relay the agent's reply to the user; do the PR work yourself only if the user asks. \
+             They need rui to be running. \
+             When the user gives you a standing rule about PR changes (for example, move PRs whose CI fails to a section, or mute bot updates), \
+             watch `{} events --repo {owner}/{repo}` with the Monitor tool (timeout_ms 1800000) and arm it again each time it expires. \
+             It prints one JSON line when PRs gain unseen changes (`changed`, with PR numbers and change kinds), enter rui's list (`opened`), or leave it (`left`), \
+             and it resumes where it stopped, so re-arming loses nothing. On each event, call list_prs and apply the user's rules. \
+             Your own mark_seen and set_muted calls do not raise events. Do not start the watch without such a rule, and stop it when the user withdraws the rule. \
+             Do not edit files, push, or comment on GitHub yourself unless the user explicitly asks.",
+            rui.display()
+        )
+    } else {
+        format!(
+            "{common} \
+             When the user asks for work on a PR (code changes, fixing CI, addressing review comments, investigating its code in its checkout), delegate it to that PR's own agent: \
+             call pr_agent with the task as instruction to start or check that PR's agent (when it says not_sent, the agent is already running; tell the user so they can open it with ba); do the PR work yourself only if the user asks. \
+             They need rui to be running. \
+             When the user gives you a standing rule about PR changes (for example, move PRs whose CI fails to a section, or mute bot updates), \
+             stream events with `{} events --repo {owner}/{repo}`. \
+             It prints one JSON line when PRs gain unseen changes (`changed`, with PR numbers and change kinds), enter rui's list (`opened`), or leave it (`left`), \
+             and it resumes where it stopped. On each event, call list_prs and apply the user's rules. \
+             Your own mark_seen and set_muted calls do not raise events. Do not start the watch without such a rule, and stop it when the user withdraws the rule. \
+             Do not edit files, push, or comment on GitHub yourself unless the user explicitly asks.",
+            rui.display()
+        )
+    }
+}
+
+pub(crate) fn one_shot_repo_agent_system_prompt_for(
+    owner: &str,
+    repo: &str,
+    checkout: &Path,
+    status: &Path,
+    is_claude: bool,
+) -> String {
+    let common = repo_agent_common_prompt(owner, repo, checkout, status);
+    if is_claude {
+        format!(
+            "{common} \
+             You are running as a one-shot repo Agent for a single request and will exit after answering. \
+             When the user asks for work on a PR (code changes, fixing CI, addressing review comments, investigating its code in its checkout), \
+             you may call pr_agent once to ask rui to start that PR's agent, but do not wait for a SendMessage reply because this session exits after one turn. \
+             They need rui to be running. \
+             Do not start a Monitor watch for standing rules; tell the user to open the persistent repo Agent (Alt-r) for standing rules or multi-turn tasks. \
+             Keep your final response concise: rui shows it in the notification bar and saves it to Agent messages (H), \
+             so you do not need to call notify just to deliver your final answer. \
+             Do not edit files, push, or comment on GitHub yourself unless the user explicitly asks."
+        )
+    } else {
+        format!(
+            "{common} \
+             You are running as a one-shot repo Agent for a single request and will exit after answering. \
+             When the user asks for work on a PR (code changes, fixing CI, addressing review comments, investigating its code in its checkout), \
+             you may call pr_agent once to ask rui to start that PR's agent, then exit without waiting for it to finish. \
+             They need rui to be running. \
+             Do not start an event watch for standing rules; tell the user to open the persistent repo Agent (Alt-r) for standing rules or multi-turn tasks. \
+             Keep your final response concise: rui shows it in the notification bar and saves it to Agent messages (H), \
+             so you do not need to call notify just to deliver your final answer. \
+             Do not edit files, push, or comment on GitHub yourself unless the user explicitly asks."
+        )
+    }
 }
 
 pub(crate) fn repo_agent_mcp_config(rui: &Path, owner: &str, repo: &str) -> serde_json::Value {
@@ -1524,6 +1738,7 @@ pub struct OneShotAgentCommand {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-use super::background_agent::{AgentSession, agent_backend_for};
+use super::background_agent::{AgentSession, agent_backend_for_spec};
 use super::*;
 pub(super) use crate::local::worktree::WorktreeSummary;
 use crate::local::worktree::worktree_summary;
@@ -91,7 +91,7 @@ impl App {
                 .iter()
                 .map(|session| session.cwd.clone())
                 .collect::<HashSet<_>>();
-            let backend_kind = self.agent_backend_kind();
+            let backend_spec = self.agent_backend_spec();
             self.agent_list.last_details_refresh = Some(std::time::Instant::now());
             self.agent_list.details_refresh = Some(tokio::task::spawn_blocking(move || {
                 let worktrees = paths
@@ -102,7 +102,7 @@ impl App {
                     })
                     .collect();
                 let output = identity.as_deref().map(|identity| {
-                    agent_backend_for(backend_kind)
+                    agent_backend_for_spec(&backend_spec)
                         .recent_output(identity)
                         .map(|output| {
                             output

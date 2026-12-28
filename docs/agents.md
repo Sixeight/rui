@@ -4,7 +4,7 @@ Background Agent features are **optional**. Core GitHub PR review and `--local` 
 
 ## PR Background Agents (`ba` / `bw`)
 
-`ba` prepares the selected PR's worktree and starts a background Agent session (currently powered by Claude Code via `claude --bg`). For GitHub PR worktrees with multiple remotes, `rui` lets you pick the remote before fetching.
+`ba` prepares the selected PR's worktree and starts a background Agent session (Claude Code by default, or any CLI configured under `[agent]`). For GitHub PR worktrees with multiple remotes, `rui` lets you pick the remote before fetching.
 
 Before launch, you can enter an optional initial prompt:
 - `Enter` starts the session
@@ -23,9 +23,32 @@ When a session already exists for a PR, `ba` attaches to it in an embedded right
 
 ### Requirements & status indicators
 
-- Claude Code must support `--bg`, `agents --json --all`, `attach`, and `stop`, and the worktree must be trusted by Claude Code for unattended launch.
+- **Backends (`[agent].backend`)**:
+  - `rex`: hosts any configured Agent CLI in detached Rex terminal blocks and tracks status via OSC 7501 (`program_status`).
+  - `claude`: uses Claude Code's native `--bg`, `agents --json --all`, `attach`, and `stop` (requires the worktree to be trusted by Claude Code).
+  - `tmux`: hosts any configured Agent CLI on a dedicated `tmux -L rui-agents` server socket (auto-selected on `auto` when Rex is unavailable and a non-Claude CLI is configured).
+  - `command`: delegates session lifecycle to an external adapter CLI (`[agent].backend_command`).
+- **Agent CLIs (`[agent].command` / `[agent].preset`)**: built-in presets for `claude`, `codex`, `antigravity` (`agy`), and `opencode` (auto-detected from the binary name), plus `custom` with `{prompt}` / `{system_prompt}` / `{mcp_config}` / `{cwd}` / `{identity}` / `{rui_bin}` / `{repo}` / `{branch}` / `{pr}` placeholders and `RUI_AGENT_*` environment variables.
 - PR list indicators: yellow `⚙` (working), bold red `?` (input needed — footer shows `? input needed · ba: respond`), green `⚙` (done).
 - Background execution is independent of `[tools].agent` (which controls foreground `ba` in `--local` mode).
+
+### External Agent Backend Adapter (`[agent].backend = "command"`)
+
+To plug in another session manager (Zellij, screen, remote host, custom orchestrator, etc.):
+
+```toml
+[agent]
+backend = "command"
+backend_command = ["rui-agent-backend"]
+command = ["codex"] # optional: passed after `--` to `launch` and used for `bp`
+```
+
+`rui` invokes the adapter directly with:
+- `<cmd...> sessions` — prints JSON array `[{"identity": "...", "cwd": "...", "state": "working|blocked|done|error|idle", "started_at": 0, "in_window": false}]`
+- `<cmd...> launch --identity <id> --kind <pr|worktree|repo> --cwd <dir> [--branch <b>] [--owner <o>] [--repo <r>] [--pr <n>] --system-prompt <text> [--prompt <text>] [--mcp-config <json>] [-- <agent_argv...>]` — optional JSON stdout `{"identity": "...", "created": true, "initial_prompt_error": null}` (also sets `RUI_AGENT_*` env vars)
+- `<cmd...> attach-target --identity <id>` — prints JSON `{"program": "...", "args": [...], "cwd": "...", "session_key": "..."}`
+- `<cmd...> logs --identity <id>` — prints recent output text
+- `<cmd...> stop --identity <id>` — exits 0 on success
 
 ## Agent List (`Tab` / `bl`) & Worktrees (`n` / `N`)
 
@@ -50,7 +73,7 @@ The embedded panel starts on the right 40% of the screen. When Ghostty is instal
 
 Press `R` in the Agent list (or `br`, or `Alt+r` from anywhere outside text input) to toggle the **repo Agent**, a persistent session in the current checkout for repository-wide PR questions and automation.
 
-For one-off instructions without keeping a session alive, press `bp` on the PR list or review screen (`claude --print --no-session-persistence` with `mcp__rui__*` tools pre-allowed); full responses are saved to Agent notifications (`H` / `bh`).
+For one-off instructions without keeping a session alive, press `bp` on the PR list or review screen (uses the configured `[agent]` CLI preset — e.g. `claude --print`, `codex exec`, `agy --print`, `opencode run` — or `[agent].one_shot_command`); full responses are saved to Agent notifications (`H` / `bh`).
 
 While `rui` runs in GitHub mode, it writes its current PR list view to `$XDG_CACHE_HOME/rui/{owner}_{repo}/status.json` and exposes MCP tools over `$XDG_CACHE_HOME/rui/{owner}_{repo}/control.sock` via `rui mcp --repo OWNER/REPO`:
 

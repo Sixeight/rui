@@ -352,6 +352,8 @@ pub enum AgentBackendMode {
     Auto,
     Rex,
     Claude,
+    Tmux,
+    Command,
 }
 
 impl From<AgentBackendMode> for rui_core::background_agent::AgentBackendKind {
@@ -360,6 +362,33 @@ impl From<AgentBackendMode> for rui_core::background_agent::AgentBackendKind {
             AgentBackendMode::Auto => Self::Auto,
             AgentBackendMode::Rex => Self::Rex,
             AgentBackendMode::Claude => Self::Claude,
+            AgentBackendMode::Tmux => Self::Tmux,
+            AgentBackendMode::Command => Self::Command,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentPresetMode {
+    #[default]
+    Auto,
+    Claude,
+    Codex,
+    Antigravity,
+    Opencode,
+    Custom,
+}
+
+impl From<AgentPresetMode> for rui_core::agent_cli::AgentCliPreset {
+    fn from(mode: AgentPresetMode) -> Self {
+        match mode {
+            AgentPresetMode::Auto => Self::Auto,
+            AgentPresetMode::Claude => Self::Claude,
+            AgentPresetMode::Codex => Self::Codex,
+            AgentPresetMode::Antigravity => Self::Antigravity,
+            AgentPresetMode::Opencode => Self::Opencode,
+            AgentPresetMode::Custom => Self::Custom,
         }
     }
 }
@@ -368,6 +397,27 @@ impl From<AgentBackendMode> for rui_core::background_agent::AgentBackendKind {
 #[serde(default)]
 pub struct AgentConfig {
     pub backend: AgentBackendMode,
+    #[serde(deserialize_with = "deserialize_tool_command")]
+    pub backend_command: Vec<String>,
+    pub preset: AgentPresetMode,
+    #[serde(deserialize_with = "deserialize_tool_command")]
+    pub command: Vec<String>,
+    #[serde(deserialize_with = "deserialize_tool_command")]
+    pub one_shot_command: Vec<String>,
+}
+
+impl From<&AgentConfig> for rui_core::background_agent::AgentBackendSpec {
+    fn from(config: &AgentConfig) -> Self {
+        Self {
+            backend: config.backend.into(),
+            backend_command: config.backend_command.clone(),
+            cli: rui_core::agent_cli::AgentCliConfig {
+                preset: config.preset.into(),
+                command: config.command.clone(),
+                one_shot_command: config.one_shot_command.clone(),
+            },
+        }
+    }
 }
 
 /// Split a shell-style command line into argv tokens (supporting single/double
@@ -654,7 +704,13 @@ const TOOLS_SCHEMA: TableSchema = TableSchema {
 };
 
 const AGENT_SCHEMA: TableSchema = TableSchema {
-    keys: &["backend"],
+    keys: &[
+        "backend",
+        "backend_command",
+        "preset",
+        "command",
+        "one_shot_command",
+    ],
     subtables: &[],
     table_arrays: &[],
 };
@@ -1253,7 +1309,58 @@ mod config_tests {
                 .backend,
             AgentBackendMode::Claude
         );
+        assert_eq!(
+            Config::parse("[agent]\nbackend = \"tmux\"\n")
+                .unwrap()
+                .agent
+                .backend,
+            AgentBackendMode::Tmux
+        );
+        assert_eq!(
+            Config::parse("[agent]\nbackend = \"command\"\n")
+                .unwrap()
+                .agent
+                .backend,
+            AgentBackendMode::Command
+        );
         assert!(Config::parse("[agent]\nbackend = \"bogus\"\n").is_err());
+
+        let (full, warnings) = Config::parse_with_warnings(
+            r#"
+            [agent]
+            backend = "command"
+            backend_command = ["rui-agent-adapter", "--verbose"]
+            preset = "codex"
+            command = "codex -m my-model"
+            one_shot_command = ["codex", "exec", "{prompt}"]
+            "#,
+        )
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(full.agent.backend, AgentBackendMode::Command);
+        assert_eq!(
+            full.agent.backend_command,
+            ["rui-agent-adapter", "--verbose"]
+        );
+        assert_eq!(full.agent.preset, AgentPresetMode::Codex);
+        assert_eq!(full.agent.command, ["codex", "-m", "my-model"]);
+        assert_eq!(full.agent.one_shot_command, ["codex", "exec", "{prompt}"]);
+
+        let spec = rui_core::background_agent::AgentBackendSpec::from(&full.agent);
+        assert_eq!(
+            spec.backend,
+            rui_core::background_agent::AgentBackendKind::Command
+        );
+        assert_eq!(spec.cli.preset, rui_core::agent_cli::AgentCliPreset::Codex);
+        assert_eq!(spec.cli.command, ["codex", "-m", "my-model"]);
+
+        assert_eq!(
+            Config::parse("[agent]\npreset = \"antigravity\"\n")
+                .unwrap()
+                .agent
+                .preset,
+            AgentPresetMode::Antigravity
+        );
     }
 
     #[test]

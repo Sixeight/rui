@@ -114,14 +114,28 @@ checks_success_secs = 120
 unresolved_secs = 300
 ```
 
-## Background Agent backend (`[agent]`)
+## Background Agent (`[agent]`)
 
 ```toml
 [agent]
-backend = "auto"      # "auto" (default), "claude", or "rex"
+backend = "auto"      # "auto" (default), "rex", "claude", "tmux", or "command"
+# backend_command = ["rui-agent-backend"] # required when backend = "command" (auto-selected when set)
+preset = "auto"       # "auto" (default), "claude", "codex", "antigravity", "opencode", or "custom"
+command = ["claude"]  # agent CLI program & fixed args (string or array)
+# one_shot_command = ["codex", "exec", "{prompt}"] # optional override for `bp`
 ```
 
-Controls which backend manages background Agents (`ba` / `bl`). `"auto"` uses Rex when running inside a Rex session and Claude Code otherwise. See [Background Agents & Multiplexer Integrations](agents.md) for details.
+Background Agents are split into two layers:
+
+- **Host backend (`backend`)**: manages background sessions (`ba` / `bl` / `br`).
+  - `"auto"` (default): uses `command` if `backend_command` is set, otherwise `"rex"` when Rex is available, `"claude"` when using the Claude CLI, and `"tmux"` (on a dedicated `-L rui-agents` socket) for other CLIs.
+  - `"rex"`, `"claude"`, `"tmux"`, or `"command"` can be selected explicitly. `"claude"` only supports the Claude CLI (`claude --bg`).
+- **Agent CLI (`preset`, `command`, `one_shot_command`)**: controls which AI coding agent runs inside the backend and for one-shot repo Agent (`bp`).
+  - With `preset = "auto"`, `rui` infers the CLI protocol from the binary name in `command` (`claude`, `codex`, `agy` / `antigravity`, `opencode`, or `custom`).
+  - For wrapper scripts around a built-in CLI, set `preset` explicitly (e.g., `preset = "codex"`, `command = ["my-codex-wrapper"]`).
+  - For `custom` CLIs (and custom `one_shot_command`), placeholders `{identity}`, `{cwd}`, `{system_prompt}`, `{prompt}`, `{mcp_config}`, `{rui_bin}`, `{repo}`, `{branch}`, and `{pr}` are expanded and matching `RUI_AGENT_*` environment variables are passed.
+
+See [Background Agents & Multiplexer Integrations](agents.md) for backend adapter details.
 
 ## PR sections
 

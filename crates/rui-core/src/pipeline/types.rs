@@ -51,11 +51,33 @@ impl AnnotatedLine {
     }
 }
 
-#[derive(Debug, Clone)]
+pub type AlignedRow = (Option<usize>, Option<usize>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairedBlock {
     pub start: usize,
     pub removed_count: usize,
     pub added_count: usize,
+    /// Aligned `(removed_offset, added_offset)` rows for side-by-side display.
+    /// Empty falls back to positional `0..max(removed_count, added_count)`.
+    pub aligned_rows: Vec<AlignedRow>,
+}
+
+impl PairedBlock {
+    pub fn side_by_side_rows(&self) -> Vec<AlignedRow> {
+        if !self.aligned_rows.is_empty() {
+            return self.aligned_rows.clone();
+        }
+        let max_len = self.removed_count.max(self.added_count);
+        (0..max_len)
+            .map(|i| {
+                (
+                    (i < self.removed_count).then_some(i),
+                    (i < self.added_count).then_some(i),
+                )
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]

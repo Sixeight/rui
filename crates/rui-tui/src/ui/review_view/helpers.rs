@@ -359,6 +359,87 @@ pub(super) fn reaction_summary_spans(
     if spans.is_empty() { None } else { Some(spans) }
 }
 
+pub(super) fn line_display_width(line: &Line<'_>) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    line.spans
+        .iter()
+        .flat_map(|span| span.content.chars())
+        .map(|c| UnicodeWidthChar::width(c).unwrap_or(0))
+        .sum()
+}
+
+/// Scroll `line` horizontally by `offset` columns and clip to `max_width`,
+/// returning `(clipped_line, has_right_overflow)`.
+///
+/// Adds subtle `◂`/`▸` edge cues when characters extend past the viewport.
+pub(super) fn clip_line_horizontal(
+    line: Line<'static>,
+    offset: usize,
+    max_width: usize,
+) -> (Line<'static>, bool) {
+    use unicode_width::UnicodeWidthChar;
+
+    if max_width == 0 {
+        return (Line::default(), false);
+    }
+    let orig_width = line_display_width(&line);
+    let scrolled = scroll_line_horizontal(line, offset);
+    let scrolled_width = line_display_width(&scrolled);
+    let has_left = offset > 0 && orig_width > 0;
+    let has_right = scrolled_width > max_width;
+
+    if !has_left && !has_right {
+        return (scrolled, false);
+    }
+
+    let first_bg = scrolled.spans.first().and_then(|s| s.style.bg);
+    let last_bg = scrolled.spans.last().and_then(|s| s.style.bg);
+
+    let mut work = if has_left {
+        let trimmed = scroll_line_horizontal(scrolled, 1);
+        let mut left_style = Style::default().fg(crate::ui::theme::cyan());
+        if let Some(bg) = first_bg {
+            left_style = left_style.bg(bg);
+        }
+        let mut spans = vec![Span::styled("◂", left_style)];
+        spans.extend(trimmed.spans);
+        Line::from(spans)
+    } else {
+        scrolled
+    };
+
+    if has_right {
+        let budget = max_width.saturating_sub(1);
+        let mut kept: Vec<Span<'static>> = Vec::new();
+        let mut used = 0usize;
+        for span in work.spans {
+            if used >= budget {
+                break;
+            }
+            let mut buf = String::new();
+            for ch in span.content.chars() {
+                let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+                if used + cw > budget {
+                    break;
+                }
+                buf.push(ch);
+                used += cw;
+            }
+            if !buf.is_empty() {
+                kept.push(Span::styled(buf, span.style));
+            }
+        }
+        let mut right_style = Style::default().fg(crate::ui::theme::text_muted());
+        if let Some(bg) = last_bg {
+            right_style = right_style.bg(bg);
+        }
+        kept.push(Span::styled("▸", right_style));
+        work = Line::from(kept);
+    }
+
+    (work, has_right)
+}
+
 pub(super) fn scroll_line_horizontal(line: Line<'static>, offset: usize) -> Line<'static> {
     use unicode_width::UnicodeWidthChar;
     if offset == 0 {
@@ -430,11 +511,22 @@ pub(super) fn hunk_review_hint_label(hunk: &crate::types::DiffHunk) -> Option<&'
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn hunk_header_line_with_badge(
     header: &str,
     width: u16,
     breadcrumb: Option<&str>,
     badge: Option<&str>,
+) -> Line<'static> {
+    hunk_header_line_with_badge_and_gap(header, width, breadcrumb, badge, None)
+}
+
+pub(super) fn hunk_header_line_with_badge_and_gap(
+    header: &str,
+    width: u16,
+    breadcrumb: Option<&str>,
+    badge: Option<&str>,
+    hidden_gap: Option<usize>,
 ) -> Line<'static> {
     let func = breadcrumb.unwrap_or_else(|| hunk_func_name(header));
     let func = match badge {
@@ -443,42 +535,64 @@ pub(super) fn hunk_header_line_with_badge(
         _ => func.to_string(),
     };
     let w = width as usize;
+    let sep_style = Style::default()
+        .fg(super::syntax::fg_hunk_sep())
+        .bg(super::syntax::bg_hunk_header());
+    let gap_label = hidden_gap.filter(|&n| n > 0).map(|n| {
+        if n == 1 {
+            " ⋯ 1 line ──".to_string()
+        } else {
+            format!(" ⋯ {n} lines ──")
+        }
+    });
     let mut spans = Vec::new();
     if func.is_empty() {
-        // Pure separator line: ─────────────
-        let sep: String = "─".repeat(w);
-        spans.push(Span::styled(
-            sep,
-            Style::default()
-                .fg(super::syntax::fg_hunk_sep())
-                .bg(super::syntax::bg_hunk_header()),
-        ));
+        if let Some(gap) = gap_label
+            && display_width(&gap) + 2 <= w
+        {
+            let fill_w = w.saturating_sub(display_width(&gap));
+            spans.push(Span::styled("─".repeat(fill_w), sep_style));
+            spans.push(Span::styled(
+                gap,
+                Style::default()
+                    .fg(super::syntax::fg_fold())
+                    .bg(super::syntax::bg_hunk_header()),
+            ));
+        } else {
+            spans.push(Span::styled("─".repeat(w), sep_style));
+        }
     } else {
-        // ── fn some_function() ──────────
+        // ── fn some_function() ────────── ⋯ 17 lines ──
         let prefix = "── ";
         let suffix = " ";
         let func_display = format!("{prefix}{func}{suffix}");
         let func_w = display_width(&func_display);
         let rest_w = w.saturating_sub(func_w);
-        let fill: String = "─".repeat(rest_w);
-        spans.push(Span::styled(
-            prefix.to_string(),
-            Style::default()
-                .fg(super::syntax::fg_hunk_sep())
-                .bg(super::syntax::bg_hunk_header()),
-        ));
+        spans.push(Span::styled(prefix.to_string(), sep_style));
         spans.push(Span::styled(
             func,
             Style::default()
                 .fg(super::syntax::fg_hunk_func())
                 .bg(super::syntax::bg_hunk_header()),
         ));
-        spans.push(Span::styled(
-            format!("{suffix}{fill}"),
-            Style::default()
-                .fg(super::syntax::fg_hunk_sep())
-                .bg(super::syntax::bg_hunk_header()),
-        ));
+        if let Some(gap) = gap_label
+            && display_width(&gap) + 2 <= rest_w
+        {
+            let fill_w = rest_w.saturating_sub(display_width(&gap));
+            spans.push(Span::styled(
+                format!("{suffix}{}", "─".repeat(fill_w)),
+                sep_style,
+            ));
+            spans.push(Span::styled(
+                gap,
+                Style::default()
+                    .fg(super::syntax::fg_fold())
+                    .bg(super::syntax::bg_hunk_header()),
+            ));
+        } else {
+            let fill: String = "─".repeat(rest_w);
+            spans.push(Span::styled(format!("{suffix}{fill}"), sep_style));
+        }
     }
     Line::from(spans)
 }
@@ -2017,5 +2131,39 @@ mod tests {
             80,
         );
         assert!(empty.is_none());
+    }
+
+    #[test]
+    fn clip_line_horizontal_marks_right_and_left_overflow() {
+        let line = Line::from(Span::raw("0123456789abcdef"));
+
+        let (fits, overflow) = clip_line_horizontal(line.clone(), 0, 20);
+        assert!(!overflow);
+        let fits_text: String = fits.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(fits_text, "0123456789abcdef");
+
+        let (clipped, overflow) = clip_line_horizontal(line.clone(), 0, 10);
+        assert!(overflow);
+        let clipped_text: String = clipped.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(clipped_text, "012345678▸");
+
+        let (scrolled, overflow) = clip_line_horizontal(line, 4, 10);
+        assert!(overflow);
+        let scrolled_text: String = scrolled.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(scrolled_text, "◂56789abc▸");
+    }
+
+    #[test]
+    fn hunk_header_line_includes_hidden_gap_count_when_space_allows() {
+        let line = hunk_header_line_with_badge_and_gap(
+            "@@ -40,3 +40,3 @@ fn work()",
+            60,
+            None,
+            None,
+            Some(17),
+        );
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(text.contains("fn work()"), "got: {text}");
+        assert!(text.contains("⋯ 17 lines"), "got: {text}");
     }
 }

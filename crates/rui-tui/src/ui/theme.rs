@@ -149,7 +149,6 @@ pub(crate) struct Palette {
     pub(crate) cluster_header_fg: Color,
     pub(crate) expanded_context_bg: Color,
     pub(crate) expanded_context_ln: Color,
-    pub(crate) expanded_context_fg: Color,
     pub(crate) search_match_bg: Color,
     pub(crate) search_match_focused_bg: Color,
     pub(crate) search_inline_bg: Color,
@@ -262,7 +261,6 @@ const DARK_PALETTE: Palette = Palette {
     cluster_header_fg: Color::Rgb(156, 192, 232),
     expanded_context_bg: Color::Rgb(28, 28, 38),
     expanded_context_ln: Color::Rgb(92, 92, 114),
-    expanded_context_fg: Color::Rgb(132, 132, 152),
     search_match_bg: Color::Rgb(66, 56, 30),
     search_match_focused_bg: Color::Rgb(102, 74, 28),
     search_inline_bg: Color::Rgb(166, 132, 56),
@@ -372,7 +370,6 @@ const LIGHT_PALETTE: Palette = Palette {
     cluster_header_fg: Color::Rgb(42, 94, 152),
     expanded_context_bg: Color::Rgb(245, 245, 242),
     expanded_context_ln: Color::Rgb(148, 146, 158),
-    expanded_context_fg: Color::Rgb(104, 102, 114),
     search_match_bg: Color::Rgb(252, 238, 178),
     search_match_focused_bg: Color::Rgb(248, 206, 112),
     search_inline_bg: Color::Rgb(246, 212, 112),
@@ -575,10 +572,6 @@ pub(crate) fn expanded_context_bg() -> Color {
 #[inline]
 pub(crate) fn expanded_context_ln() -> Color {
     palette().expanded_context_ln
-}
-#[inline]
-pub(crate) fn expanded_context_fg() -> Color {
-    palette().expanded_context_fg
 }
 #[inline]
 pub(crate) fn search_match_bg() -> Color {

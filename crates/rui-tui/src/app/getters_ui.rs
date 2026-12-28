@@ -628,6 +628,18 @@ impl App {
         self.show_whitespace
     }
 
+    pub fn diff_wrap_lines(&self) -> bool {
+        self.diff_wrap_lines
+    }
+
+    pub fn file_source_for_highlight(&self, file_path: &str) -> Option<String> {
+        let root = self
+            .worktree_path
+            .as_deref()
+            .or_else(|| self.local_mode.then_some(self.local_repo.root.as_path()))?;
+        crate::local::read_file_content(root, file_path)
+    }
+
     pub fn line_length_indicator(&self) -> Option<usize> {
         self.config.ui.review.line_length_indicator
     }

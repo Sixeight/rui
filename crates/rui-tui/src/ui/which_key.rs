@@ -346,6 +346,21 @@ fn entry_detail_and_accent(
                 },
             )
         }
+        (
+            KeymapContext::ReviewFileList | KeymapContext::ReviewDiffContent,
+            PendingPrefix::View,
+            "w",
+        ) => {
+            let active = app.diff_wrap_lines();
+            (
+                Some(on_off(active)),
+                if active {
+                    theme::cyan()
+                } else {
+                    theme::text_muted()
+                },
+            )
+        }
 
         // Default semantic accents by prefix
         (_, PendingPrefix::View, "c" | "t" | "l") => (None, theme::yellow()),
@@ -759,9 +774,10 @@ mod tests {
 
             let entries = which_key_entries(&app, PendingPrefix::View);
             let keys: Vec<_> = entries.iter().map(|e| e.keys).collect();
-            assert_eq!(keys, ["i", "c", "t", "l", "m"]);
+            assert_eq!(keys, ["i", "c", "t", "l", "m", "w"]);
             assert!(entries.iter().any(|e| e.keys == "i" && e.detail.is_some()));
             assert!(entries.iter().any(|e| e.keys == "m" && e.detail.is_some()));
+            assert!(entries.iter().any(|e| e.keys == "w" && e.detail.is_some()));
         }
     }
 

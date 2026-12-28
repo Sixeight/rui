@@ -63,6 +63,39 @@ pub fn expanded_context_window(
     })
 }
 
+/// Starting `(old_line, new_line)` immediately after the final hunk.
+pub fn tail_context_start(hunks: &[DiffHunk]) -> Option<(usize, usize)> {
+    let last = hunks.last()?;
+    let (old_start, new_start) = parse_hunk_header(&last.header)?;
+    let old_count = last
+        .lines
+        .iter()
+        .filter(|line| matches!(line, DiffLine::Removed(_) | DiffLine::Context(_)))
+        .count() as u64;
+    let new_count = last
+        .lines
+        .iter()
+        .filter(|line| matches!(line, DiffLine::Added(_) | DiffLine::Context(_)))
+        .count() as u64;
+    let old_end = old_start.checked_add(old_count)?;
+    let new_end = new_start.checked_add(new_count)?;
+    Some((old_end as usize, new_end as usize))
+}
+
+/// Context window growing downward from immediately after the final hunk.
+pub fn tail_context_window(
+    hunks: &[DiffHunk],
+    expanded_count: usize,
+) -> Option<ExpandedContextRange> {
+    let (old_start, new_start) = tail_context_start(hunks)?;
+    let count = expanded_count.max(EXPANDED_CONTEXT_STEP);
+    Some(ExpandedContextRange {
+        old_start,
+        new_start,
+        count,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +140,22 @@ mod tests {
             },
         ];
         assert!(expanded_context_range(&hunks, 1).is_none());
+    }
+
+    #[test]
+    fn tail_context_window_grows_downward_after_last_hunk() {
+        let hunks = [DiffHunk {
+            header: "@@ -1,2 +1,3 @@".into(),
+            lines: vec![
+                DiffLine::Context("one".into()),
+                DiffLine::Removed("old".into()),
+                DiffLine::Added("new1".into()),
+                DiffLine::Added("new2".into()),
+            ],
+        }];
+        let first = tail_context_window(&hunks, 10).unwrap();
+        assert_eq!((first.old_start, first.new_start, first.count), (3, 4, 10));
+        let grown = tail_context_window(&hunks, 20).unwrap();
+        assert_eq!((grown.old_start, grown.new_start, grown.count), (3, 4, 20));
     }
 }

@@ -474,20 +474,45 @@ impl App {
         };
 
         let key = (self.diff_file_index, hunk_idx);
-        let Some(full_range) = expanded_context_range(&hunks, hunk_idx) else {
-            self.flash_message = Some((
-                "No hidden lines to expand".to_string(),
-                self.tick_count + 25,
-            ));
-            return;
+        let expand_tail = hunk_idx == hunks.len()
+            || (hunk_idx + 1 == hunks.len()
+                && expanded_context_range(&hunks, hunk_idx).is_none_or(|full| {
+                    self.expanded_ranges
+                        .get(&key)
+                        .is_some_and(|lines| lines.len() >= full.count)
+                }));
+        let (target_key, range) = if expand_tail {
+            let tail_key = (self.diff_file_index, hunks.len());
+            let next_expanded_count = self
+                .expanded_ranges
+                .get(&tail_key)
+                .map(|lines| lines.len() + 10)
+                .unwrap_or(10);
+            let Some(range) = tail_context_window(&hunks, next_expanded_count) else {
+                self.flash_message = Some((
+                    "No hidden lines to expand".to_string(),
+                    self.tick_count + 25,
+                ));
+                return;
+            };
+            (tail_key, range)
+        } else {
+            let Some(full_range) = expanded_context_range(&hunks, hunk_idx) else {
+                self.flash_message = Some((
+                    "No hidden lines to expand".to_string(),
+                    self.tick_count + 25,
+                ));
+                return;
+            };
+            let next_expanded_count = self
+                .expanded_ranges
+                .get(&key)
+                .map(|lines| lines.len() + 10)
+                .unwrap_or(10);
+            let range = expanded_context_window(&hunks, hunk_idx, next_expanded_count)
+                .unwrap_or(full_range);
+            (key, range)
         };
-        let next_expanded_count = self
-            .expanded_ranges
-            .get(&key)
-            .map(|lines| lines.len() + 10)
-            .unwrap_or(10);
-        let range =
-            expanded_context_window(&hunks, hunk_idx, next_expanded_count).unwrap_or(full_range);
 
         let file_path = file.path.clone();
         let lines = if let Some(ref wt) = self.worktree_path {
@@ -510,7 +535,7 @@ impl App {
 
         if lines.is_empty() {
             self.flash_message = Some((
-                "Could not read hidden lines".to_string(),
+                "No hidden lines to expand".to_string(),
                 self.tick_count + 25,
             ));
             return;
@@ -520,13 +545,21 @@ impl App {
             .into_iter()
             .map(|line| crate::types::replace_tabs(&line))
             .collect();
-        self.expanded_ranges.insert(key, lines);
+        self.expanded_ranges.insert(target_key, lines);
         self.comments_version += 1;
     }
 
     pub(super) fn collapse_context(&mut self) {
         if self.diff_files.is_empty() || self.diff_file_index >= self.diff_files.len() {
             return;
+        }
+
+        if let Some(exp_hunk) = self.expanded_context_hunk_at_cursor() {
+            let key = (self.diff_file_index, exp_hunk);
+            if self.expanded_ranges.remove(&key).is_some() {
+                self.comments_version += 1;
+                return;
+            }
         }
 
         let map = self.hunk_header_cursor_map.borrow();
@@ -945,6 +978,51 @@ mod tests {
         assert_eq!(
             app.expanded_ranges.get(&(0, 1)).unwrap().first().unwrap(),
             "line5"
+        );
+    }
+
+    #[test]
+    fn toggle_expand_context_expands_tail_after_last_hunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(
+            src_dir.join("sample.rs"),
+            (1..=15)
+                .map(|line| format!("line{line}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: dir.path().to_path_buf(),
+            owner: "owner".to_string(),
+            repo: "repo".to_string(),
+        });
+        app.worktree_path = Some(dir.path().to_path_buf());
+        app.diff_files = vec![DiffFile::from_patch(
+            "src/sample.rs",
+            "@@ -1,2 +1,2 @@\n line1\n-old2\n+line2",
+            "modified",
+        )];
+        app.set_hunk_header_cursor_map(HashMap::from([(0, 0), (1, 0)]));
+        app.diff_cursor = 1;
+
+        app.toggle_expand_context();
+        assert_eq!(app.expanded_ranges.get(&(0, 1)).unwrap().len(), 10);
+        assert_eq!(
+            app.expanded_ranges.get(&(0, 1)).unwrap().first().unwrap(),
+            "line3"
+        );
+
+        app.set_expanded_context_cursor_map(HashMap::from([(5, 1)]));
+        app.diff_cursor = 5;
+        app.toggle_expand_context();
+        assert_eq!(app.expanded_ranges.get(&(0, 1)).unwrap().len(), 13);
+        assert_eq!(
+            app.expanded_ranges.get(&(0, 1)).unwrap().last().unwrap(),
+            "line15"
         );
     }
 

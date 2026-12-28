@@ -128,7 +128,14 @@ pub(crate) fn draw_unified(frame: &mut Frame, app: &App, area: ratatui::layout::
         } else if !focused {
             Arc::new(Vec::new())
         } else {
-            let hl = precompute_file_highlights(&annotated, syntax, app.syntax_set(), app.theme());
+            let source = app.file_source_for_highlight(&file.path);
+            let hl = precompute_file_highlights_with_source(
+                &annotated,
+                syntax,
+                app.syntax_set(),
+                app.theme(),
+                source.as_deref(),
+            );
             let hl = Arc::new(hl);
             app.set_cached_file_highlights(file_index, Arc::clone(&hl));
             hl
@@ -147,7 +154,7 @@ pub(crate) fn draw_unified(frame: &mut Frame, app: &App, area: ratatui::layout::
         .unwrap_or(0);
 
     // Use cached max line number from DiffFile
-    let column_layout = unified_column_layout(file, area.width);
+    let column_layout = unified_column_layout_with_wrap(file, area.width, app.diff_wrap_lines());
     let gutter_width: u16 = 1;
     let ln_w = column_layout.ln_w;
     let ln_col_width = column_layout.ln_col_width;

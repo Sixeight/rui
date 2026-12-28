@@ -222,7 +222,7 @@ pub(crate) fn draw_unified(frame: &mut Frame, app: &App, area: ratatui::layout::
         let expanded_extra: usize = expanded
             .iter()
             .filter(|((fi, _), _)| *fi == file_index)
-            .map(|(_, lines)| lines.len())
+            .map(|(_, lines)| expanded_context_row_count(lines, code_wrap_width))
             .sum();
         app.set_cached_unified_total(
             file_index,

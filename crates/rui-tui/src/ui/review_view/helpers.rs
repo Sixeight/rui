@@ -382,10 +382,9 @@ pub(super) fn clip_line_horizontal(
     if max_width == 0 {
         return (Line::default(), false);
     }
-    let orig_width = line_display_width(&line);
     let scrolled = scroll_line_horizontal(line, offset);
     let scrolled_width = line_display_width(&scrolled);
-    let has_left = offset > 0 && orig_width > 0;
+    let has_left = offset > 0 && scrolled_width > 0;
     let has_right = scrolled_width > max_width;
 
     if !has_left && !has_right {
@@ -393,14 +392,16 @@ pub(super) fn clip_line_horizontal(
     }
 
     let first_bg = scrolled.spans.first().and_then(|s| s.style.bg);
-    let last_bg = scrolled.spans.last().and_then(|s| s.style.bg);
 
     let mut work = if has_left {
-        let trimmed = scroll_line_horizontal(scrolled, 1);
         let mut left_style = Style::default().fg(crate::ui::theme::cyan());
         if let Some(bg) = first_bg {
             left_style = left_style.bg(bg);
         }
+        if max_width == 1 {
+            return (Line::from(Span::styled("◂", left_style)), has_right);
+        }
+        let trimmed = scroll_line_horizontal(scrolled, 1);
         let mut spans = vec![Span::styled("◂", left_style)];
         spans.extend(trimmed.spans);
         Line::from(spans)
@@ -412,14 +413,19 @@ pub(super) fn clip_line_horizontal(
         let budget = max_width.saturating_sub(1);
         let mut kept: Vec<Span<'static>> = Vec::new();
         let mut used = 0usize;
+        let mut overflow_bg: Option<Color> = None;
+        let mut clipped = false;
         for span in work.spans {
             if used >= budget {
+                overflow_bg = overflow_bg.or(span.style.bg);
                 break;
             }
             let mut buf = String::new();
             for ch in span.content.chars() {
                 let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
                 if used + cw > budget {
+                    overflow_bg = span.style.bg;
+                    clipped = true;
                     break;
                 }
                 buf.push(ch);
@@ -428,9 +434,20 @@ pub(super) fn clip_line_horizontal(
             if !buf.is_empty() {
                 kept.push(Span::styled(buf, span.style));
             }
+            if clipped {
+                break;
+            }
+        }
+        let right_bg = overflow_bg.or_else(|| kept.last().and_then(|s| s.style.bg));
+        if used < budget {
+            let mut pad_style = Style::default();
+            if let Some(bg) = right_bg {
+                pad_style = pad_style.bg(bg);
+            }
+            kept.push(Span::styled(" ".repeat(budget - used), pad_style));
         }
         let mut right_style = Style::default().fg(crate::ui::theme::text_muted());
-        if let Some(bg) = last_bg {
+        if let Some(bg) = right_bg {
             right_style = right_style.bg(bg);
         }
         kept.push(Span::styled("▸", right_style));
@@ -460,18 +477,29 @@ pub(super) fn scroll_line_horizontal(line: Line<'static>, offset: usize) -> Line
         if remaining > 0 {
             let mut skip_w = 0;
             let mut skip_bytes = 0;
+            let mut pad_spaces = 0;
             for ch in span.content.chars() {
                 let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
                 if skip_w + cw > remaining {
+                    skip_bytes += ch.len_utf8();
+                    pad_spaces = (skip_w + cw) - remaining;
                     break;
                 }
                 skip_w += cw;
                 skip_bytes += ch.len_utf8();
+                if skip_w == remaining {
+                    break;
+                }
             }
             remaining = 0;
             let rest = &span.content[skip_bytes..];
-            if !rest.is_empty() {
-                new_spans.push(Span::styled(rest.to_string(), span.style));
+            if pad_spaces > 0 || !rest.is_empty() {
+                let text = if pad_spaces > 0 {
+                    format!("{}{rest}", " ".repeat(pad_spaces))
+                } else {
+                    rest.to_string()
+                };
+                new_spans.push(Span::styled(text, span.style));
             }
         } else {
             new_spans.push(span);
@@ -528,13 +556,16 @@ pub(super) fn hunk_header_line_with_badge_and_gap(
     badge: Option<&str>,
     hidden_gap: Option<usize>,
 ) -> Line<'static> {
+    let w = width as usize;
+    if w == 0 {
+        return Line::default();
+    }
     let func = breadcrumb.unwrap_or_else(|| hunk_func_name(header));
     let func = match badge {
         Some(badge) if !func.is_empty() => format!("{func} [{badge}]"),
         Some(badge) => format!("[{badge}]"),
         _ => func.to_string(),
     };
-    let w = width as usize;
     let sep_style = Style::default()
         .fg(super::syntax::fg_hunk_sep())
         .bg(super::syntax::bg_hunk_header());
@@ -565,32 +596,51 @@ pub(super) fn hunk_header_line_with_badge_and_gap(
         // ── fn some_function() ────────── ⋯ 17 lines ──
         let prefix = "── ";
         let suffix = " ";
-        let func_display = format!("{prefix}{func}{suffix}");
-        let func_w = display_width(&func_display);
-        let rest_w = w.saturating_sub(func_w);
+        let prefix_w = display_width(prefix);
+        let suffix_w = display_width(suffix);
+        if w <= prefix_w {
+            return Line::from(Span::styled("─".repeat(w), sep_style));
+        }
+        if let Some(gap) = gap_label {
+            let gap_w = display_width(&gap);
+            if prefix_w + 1 + suffix_w + 2 + gap_w <= w {
+                let max_func_w = w - prefix_w - suffix_w - 2 - gap_w;
+                let fitted_func = truncate_str(&func, max_func_w);
+                let fill_w =
+                    w.saturating_sub(prefix_w + display_width(&fitted_func) + suffix_w + gap_w);
+                spans.push(Span::styled(prefix.to_string(), sep_style));
+                spans.push(Span::styled(
+                    fitted_func,
+                    Style::default()
+                        .fg(super::syntax::fg_hunk_func())
+                        .bg(super::syntax::bg_hunk_header()),
+                ));
+                spans.push(Span::styled(
+                    format!("{suffix}{}", "─".repeat(fill_w)),
+                    sep_style,
+                ));
+                spans.push(Span::styled(
+                    gap,
+                    Style::default()
+                        .fg(super::syntax::fg_fold())
+                        .bg(super::syntax::bg_hunk_header()),
+                ));
+                return Line::from(spans);
+            }
+        }
+        let max_func_w = w.saturating_sub(prefix_w + suffix_w);
+        let fitted_func = truncate_str(&func, max_func_w);
+        let used = prefix_w + display_width(&fitted_func);
+        let rest_w = w.saturating_sub(used);
         spans.push(Span::styled(prefix.to_string(), sep_style));
         spans.push(Span::styled(
-            func,
+            fitted_func,
             Style::default()
                 .fg(super::syntax::fg_hunk_func())
                 .bg(super::syntax::bg_hunk_header()),
         ));
-        if let Some(gap) = gap_label
-            && display_width(&gap) + 2 <= rest_w
-        {
-            let fill_w = rest_w.saturating_sub(display_width(&gap));
-            spans.push(Span::styled(
-                format!("{suffix}{}", "─".repeat(fill_w)),
-                sep_style,
-            ));
-            spans.push(Span::styled(
-                gap,
-                Style::default()
-                    .fg(super::syntax::fg_fold())
-                    .bg(super::syntax::bg_hunk_header()),
-            ));
-        } else {
-            let fill: String = "─".repeat(rest_w);
+        if rest_w > 0 {
+            let fill = "─".repeat(rest_w.saturating_sub(suffix_w));
             spans.push(Span::styled(format!("{suffix}{fill}"), sep_style));
         }
     }
@@ -2165,5 +2215,55 @@ mod tests {
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(text.contains("fn work()"), "got: {text}");
         assert!(text.contains("⋯ 17 lines"), "got: {text}");
+    }
+
+    #[test]
+    fn hunk_header_line_truncates_long_func_to_fit_width_and_keep_gap() {
+        let line = hunk_header_line_with_badge_and_gap(
+            "@@ -40,3 +40,3 @@ fn very_long_function_name_that_exceeds_narrow_panel()",
+            40,
+            None,
+            None,
+            Some(17),
+        );
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            line_display_width(&line) <= 40,
+            "width exceeded 40: {} ({text:?})",
+            line_display_width(&line)
+        );
+        assert!(
+            text.contains("⋯ 17 lines"),
+            "gap label should remain visible when func is truncated: {text:?}"
+        );
+    }
+
+    #[test]
+    fn clip_line_horizontal_handles_wide_chars_and_scrolled_past_end() {
+        // Wide chars at odd offset should split cleanly without exceeding max_width.
+        let wide = Line::from(Span::raw("あいうえお"));
+        let (scrolled, overflow) = clip_line_horizontal(wide.clone(), 1, 6);
+        assert!(overflow);
+        assert_eq!(line_display_width(&scrolled), 6);
+        let text: String = scrolled.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(text.starts_with('◂') && text.ends_with('▸'), "got {text:?}");
+
+        // Scrolling completely past a short line should not leave an orphan left arrow.
+        let short = Line::from(Span::raw("abc"));
+        let (past, overflow) = clip_line_horizontal(short, 10, 20);
+        assert!(!overflow);
+        let past_text: String = past.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(past_text, "");
+
+        // Right clip marker should not inherit emphasis bg from an offscreen trailing span.
+        let base_bg = Color::Rgb(22, 42, 34);
+        let emph_bg = Color::Rgb(34, 86, 50);
+        let styled = Line::from(vec![
+            Span::styled("0123456789", Style::default().bg(base_bg)),
+            Span::styled("OFFSCREEN", Style::default().bg(emph_bg)),
+        ]);
+        let (clipped, overflow) = clip_line_horizontal(styled, 0, 8);
+        assert!(overflow);
+        assert_eq!(clipped.spans.last().unwrap().style.bg, Some(base_bg));
     }
 }

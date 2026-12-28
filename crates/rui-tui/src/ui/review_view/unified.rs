@@ -53,14 +53,14 @@ use super::markdown::cached_markdown_to_lines;
 use super::panel::ReviewPanel;
 use super::syntax::{
     SyntaxContext, append_line_length_marker, bg_added, bg_comment_card, bg_diff_file_header,
-    bg_gutter_added, bg_gutter_added_critical, bg_gutter_moved_added, bg_gutter_moved_removed,
-    bg_gutter_removed, bg_gutter_removed_critical, bg_hidden_comment, bg_hunk_header,
-    bg_moved_added, bg_moved_removed, bg_pending, bg_range_selection, bg_removed, brighten_color,
-    cached_highlight, cursor_bg, diff_line_to_line, fg_comment_bar, fg_comment_body,
-    fg_comment_border, fg_comment_header, fg_gutter_added, fg_gutter_added_critical,
-    fg_gutter_removed, fg_gutter_removed_critical, fg_hidden_comment, fg_hunk_func, fg_hunk_sep,
-    fg_line_number, fg_ln_cursor, fg_pending_bar, fg_pending_body, fg_pending_border,
-    fg_pending_header, find_syntax, gutter_char_for_importance,
+    bg_fold, bg_gutter_added, bg_gutter_added_critical, bg_gutter_moved_added,
+    bg_gutter_moved_removed, bg_gutter_removed, bg_gutter_removed_critical, bg_hidden_comment,
+    bg_hunk_header, bg_moved_added, bg_moved_removed, bg_pending, bg_range_selection, bg_removed,
+    brighten_color, cached_highlight, cursor_bg, diff_line_to_line, fg_comment_bar,
+    fg_comment_body, fg_comment_border, fg_comment_header, fg_gutter_added,
+    fg_gutter_added_critical, fg_gutter_removed, fg_gutter_removed_critical, fg_hidden_comment,
+    fg_hunk_func, fg_hunk_sep, fg_line_number, fg_ln_cursor, fg_pending_bar, fg_pending_body,
+    fg_pending_border, fg_pending_header, find_syntax, gutter_char_for_importance,
     precompute_file_highlights_with_source, review_border, visualize_whitespace,
 };
 
@@ -100,7 +100,8 @@ pub(crate) fn unified_column_layout_with_wrap(
         (ln_w + 1) as u16
     };
     let gutter_width: u16 = 1;
-    let comment_wrap_width = panel_width.saturating_sub(2 + ln_col_width + gutter_width) as usize;
+    let comment_wrap_width =
+        panel_width.saturating_sub(2 + gutter_width + 1 + ln_col_width) as usize;
     let code_wrap_width = (narrow || force_wrap)
         .then(|| (panel_width.saturating_sub(2 + gutter_width + 1 + ln_col_width) as usize).max(1));
     UnifiedColumnLayout {
@@ -109,6 +110,22 @@ pub(crate) fn unified_column_layout_with_wrap(
         dual_ln,
         comment_wrap_width,
         code_wrap_width,
+    }
+}
+
+pub(crate) fn expanded_context_row_count(
+    lines: &[String],
+    code_wrap_width: Option<usize>,
+) -> usize {
+    match code_wrap_width {
+        Some(width) => lines
+            .iter()
+            .map(|line| {
+                let replaced = crate::types::replace_tabs(line);
+                wrapped_code_row_count(&format!(" {replaced}"), width)
+            })
+            .sum(),
+        None => lines.len(),
     }
 }
 
@@ -646,6 +663,7 @@ enum UnifiedRow {
         line_offset: usize,
         old_line: usize,
         new_line: usize,
+        wrap_offset: usize,
     },
     HunkHeader {
         line_idx: usize,
@@ -1067,9 +1085,7 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                 });
                 let exp_range =
                     expanded_context_window(hunks.as_ref(), hunk_count, exp_lines.len());
-                for i in 0..exp_lines.len() {
-                    let row_idx = rows.len();
-                    expanded_context_cursor_map.insert(row_idx, hunk_count);
+                for (i, line) in exp_lines.iter().enumerate() {
                     let old_line = exp_range
                         .as_ref()
                         .map(|range| range.old_start + i)
@@ -1078,18 +1094,30 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                         .as_ref()
                         .map(|range| range.new_start + i)
                         .unwrap_or(i + 1);
-                    push_plain(
-                        &mut rows,
-                        &mut cursor_targets,
-                        &mut reaction_targets,
-                        &mut moved_targets,
-                        UnifiedRow::ExpandedContext {
-                            hunk_idx: hunk_count,
-                            line_offset: i,
-                            old_line,
-                            new_line,
-                        },
-                    );
+                    let wrapped_rows = match view.code_wrap_width {
+                        Some(width) => wrapped_code_row_count(
+                            &format!(" {}", crate::types::replace_tabs(line)),
+                            width,
+                        ),
+                        None => 1,
+                    };
+                    for wrap_offset in 0..wrapped_rows {
+                        let row_idx = rows.len();
+                        expanded_context_cursor_map.insert(row_idx, hunk_count);
+                        push_plain(
+                            &mut rows,
+                            &mut cursor_targets,
+                            &mut reaction_targets,
+                            &mut moved_targets,
+                            UnifiedRow::ExpandedContext {
+                                hunk_idx: hunk_count,
+                                line_offset: i,
+                                old_line,
+                                new_line,
+                                wrap_offset,
+                            },
+                        );
+                    }
                 }
             }
             let hunk_idx = hunk_count;
@@ -1265,9 +1293,7 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
         let hunks = expanded_hunks
             .get_or_insert_with(|| preprocess_hunks(&file.hunks, view.diff_ignore_whitespace));
         let exp_range = tail_context_window(hunks.as_ref(), exp_lines.len());
-        for i in 0..exp_lines.len() {
-            let row_idx = rows.len();
-            expanded_context_cursor_map.insert(row_idx, hunk_count);
+        for (i, line) in exp_lines.iter().enumerate() {
             let old_line = exp_range
                 .as_ref()
                 .map(|range| range.old_start + i)
@@ -1276,18 +1302,29 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                 .as_ref()
                 .map(|range| range.new_start + i)
                 .unwrap_or(i + 1);
-            push_plain(
-                &mut rows,
-                &mut cursor_targets,
-                &mut reaction_targets,
-                &mut moved_targets,
-                UnifiedRow::ExpandedContext {
-                    hunk_idx: hunk_count,
-                    line_offset: i,
-                    old_line,
-                    new_line,
-                },
-            );
+            let wrapped_rows = match view.code_wrap_width {
+                Some(width) => {
+                    wrapped_code_row_count(&format!(" {}", crate::types::replace_tabs(line)), width)
+                }
+                None => 1,
+            };
+            for wrap_offset in 0..wrapped_rows {
+                let row_idx = rows.len();
+                expanded_context_cursor_map.insert(row_idx, hunk_count);
+                push_plain(
+                    &mut rows,
+                    &mut cursor_targets,
+                    &mut reaction_targets,
+                    &mut moved_targets,
+                    UnifiedRow::ExpandedContext {
+                        hunk_idx: hunk_count,
+                        line_offset: i,
+                        old_line,
+                        new_line,
+                        wrap_offset,
+                    },
+                );
+            }
         }
     }
 
@@ -1547,10 +1584,19 @@ fn render_unified(
         .fg(crate::ui::theme::expanded_context_ln())
         .bg(expanded_bg);
 
+    #[derive(Clone, Copy)]
+    struct GutterCell {
+        fg: Color,
+        bg: Color,
+        bar: &'static str,
+        sign: &'static str,
+        sign_bg: Option<Color>,
+    }
+
     let vis_len = vis_end.saturating_sub(pre_scroll);
     let mut items: Vec<ListItem> = Vec::with_capacity(vis_len);
     let mut ln_items: Vec<ListItem> = Vec::with_capacity(vis_len);
-    let mut gutter_colors: Vec<Option<(Color, Color, &str, &str)>> = Vec::with_capacity(vis_len);
+    let mut gutter_colors: Vec<Option<GutterCell>> = Vec::with_capacity(vis_len);
     let mut fold_anchor_cursor_map: HashMap<usize, (usize, usize)> = HashMap::new();
 
     let h_scroll = diff_h_scroll;
@@ -1797,12 +1843,45 @@ fn render_unified(
             }
             UnifiedRow::AdaptiveFold { hidden_count } => {
                 let text = format!(" ⋯ {} lines ⋯", hidden_count);
-                let style = fold_placeholder_style(false);
-                items.push(ListItem::new(Line::from(Span::styled(text, style))));
-                ln_items.push(ListItem::new(Span::styled(
-                    fold_placeholder_gutter(ln_col_width),
-                    style,
-                )));
+                let (style, row_bg, ln_s) = if is_selected {
+                    (
+                        Style::default()
+                            .fg(super::syntax::fg_fold())
+                            .bg(bg_range_selection()),
+                        bg_range_selection(),
+                        Style::default().fg(fg_ln_cursor()).bg(bg_range_selection()),
+                    )
+                } else if is_cursor {
+                    (
+                        fold_placeholder_style(true),
+                        cursor_bg(),
+                        Style::default().fg(fg_ln_cursor()).bg(cursor_bg()),
+                    )
+                } else {
+                    let s = fold_placeholder_style(false);
+                    (s, bg_fold(), s)
+                };
+                if is_cursor || is_selected {
+                    cursor_handled = true;
+                }
+                items.push(
+                    ListItem::new(Line::from(Span::styled(text, style)))
+                        .style(Style::default().bg(row_bg)),
+                );
+                ln_items.push(
+                    ListItem::new(Span::styled(fold_placeholder_gutter(ln_col_width), ln_s))
+                        .style(Style::default().bg(row_bg)),
+                );
+                while gutter_colors.len() + 1 < ln_items.len() {
+                    gutter_colors.push(None);
+                }
+                gutter_colors.push(Some(GutterCell {
+                    fg: bg_fold(),
+                    bg: bg_fold(),
+                    bar: " ",
+                    sign: " ",
+                    sign_bg: Some(bg_fold()),
+                }));
             }
             UnifiedRow::DensityFold {
                 line_idx,
@@ -1810,7 +1889,8 @@ fn render_unified(
             } => {
                 let line_idx = *line_idx;
                 let hidden_count = *hidden_count;
-                let (text, style, ln_text, ln_s) = if density_mode == DensityMode::Signal {
+                let is_signal = density_mode == DensityMode::Signal;
+                let (text, mut style, ln_text, ln_s) = if is_signal {
                     let (peek_offset, peek) =
                         density_signal_peek_for_run(&annotated.lines, line_idx, hidden_count);
                     let peek_line = &annotated.lines[line_idx + peek_offset];
@@ -1834,26 +1914,56 @@ fn render_unified(
                         fold_placeholder_style(is_cursor),
                     )
                 };
+                let row_bg = if is_selected {
+                    style = style.bg(bg_range_selection());
+                    Some(bg_range_selection())
+                } else if is_cursor {
+                    Some(cursor_bg())
+                } else if !is_signal {
+                    Some(bg_fold())
+                } else {
+                    None
+                };
                 let mut item = ListItem::new(Line::from(Span::styled(text, style)));
-                if is_cursor {
-                    item = item.style(Style::default().bg(cursor_bg()));
+                if let Some(bg) = row_bg {
+                    item = item.style(Style::default().bg(bg));
+                }
+                if is_cursor || is_selected {
                     cursor_handled = true;
                 }
                 items.push(item);
-                ln_items.push(ListItem::new(Span::styled(
-                    ln_text,
-                    if is_cursor {
-                        Style::default().fg(fg_ln_cursor()).bg(cursor_bg())
-                    } else {
-                        ln_s
-                    },
-                )));
-                if density_mode == DensityMode::Signal {
-                    while gutter_colors.len() + 1 < ln_items.len() {
-                        gutter_colors.push(None);
-                    }
+                let effective_ln_s = if is_selected {
+                    Style::default().fg(fg_ln_cursor()).bg(bg_range_selection())
+                } else if is_cursor {
+                    Style::default().fg(fg_ln_cursor()).bg(cursor_bg())
+                } else {
+                    ln_s
+                };
+                let mut ln_item = ListItem::new(Span::styled(ln_text, effective_ln_s));
+                if let Some(bg) = row_bg {
+                    ln_item = ln_item.style(Style::default().bg(bg));
+                }
+                ln_items.push(ln_item);
+                while gutter_colors.len() + 1 < ln_items.len() {
+                    gutter_colors.push(None);
+                }
+                if is_signal {
                     let (fg, bg, ch) = fold_peek_bar_colors();
-                    gutter_colors.push(Some((fg, bg, ch, " ")));
+                    gutter_colors.push(Some(GutterCell {
+                        fg,
+                        bg,
+                        bar: ch,
+                        sign: " ",
+                        sign_bg: None,
+                    }));
+                } else {
+                    gutter_colors.push(Some(GutterCell {
+                        fg: bg_fold(),
+                        bg: bg_fold(),
+                        bar: " ",
+                        sign: " ",
+                        sign_bg: Some(bg_fold()),
+                    }));
                 }
             }
             UnifiedRow::Substitution { summary } => {
@@ -1894,6 +2004,7 @@ fn render_unified(
                 line_offset,
                 old_line,
                 new_line,
+                wrap_offset,
             } => {
                 let line_text = expanded_ranges
                     .get(&(file_index, *hunk_idx))
@@ -1901,32 +2012,66 @@ fn render_unified(
                     .map(String::as_str)
                     .unwrap_or("");
                 let line_text = crate::types::replace_tabs(line_text);
-                let ln_text = if dual_ln {
+                let ln_text = if *wrap_offset > 0 {
+                    let w = (ln_col_width as usize).saturating_sub(1);
+                    if w > 0 {
+                        format!("{:>w$} ", "↪")
+                    } else {
+                        "↪".to_string()
+                    }
+                } else if dual_ln {
                     format!("{:>w$} {:>w$}", old_line, new_line, w = ln_w)
                 } else {
                     format!("{:>w$} ", new_line, w = ln_w)
                 };
-                let ln_s = if is_cursor {
+                let ln_s = if is_selected {
+                    Style::default().fg(fg_ln_cursor()).bg(bg_range_selection())
+                } else if is_cursor {
                     Style::default().fg(fg_ln_cursor()).bg(cursor_bg())
                 } else {
                     expanded_ln_style
                 };
                 ln_items.push(ListItem::new(Span::styled(ln_text, ln_s)));
+                while gutter_colors.len() + 1 < ln_items.len() {
+                    gutter_colors.push(None);
+                }
+                gutter_colors.push(Some(GutterCell {
+                    fg: expanded_bg,
+                    bg: expanded_bg,
+                    bar: " ",
+                    sign: " ",
+                    sign_bg: Some(expanded_bg),
+                }));
                 let highlighted_spans =
                     cached_highlight(&line_text, syntax, syntax_context, Some(expanded_bg), true);
                 let mut exp_spans = Vec::with_capacity(highlighted_spans.len() + 1);
                 exp_spans.push(Span::styled(" ", Style::default().bg(expanded_bg)));
                 exp_spans.extend(highlighted_spans);
                 let exp_line = Line::from(exp_spans);
-                let exp_line = if is_cursor {
-                    cursor_highlight_line(exp_line)
-                } else {
-                    exp_line
+                let content = match code_wrap_width {
+                    Some(width) => wrap_styled_code_line(exp_line, width)
+                        .get(*wrap_offset)
+                        .cloned()
+                        .unwrap_or_default(),
+                    None => {
+                        let (clipped, overflow) =
+                            clip_line_horizontal(exp_line, h_scroll, code_col_width);
+                        any_right_overflow |= overflow;
+                        clipped
+                    }
                 };
-                let (content, overflow) = clip_line_horizontal(exp_line, h_scroll, code_col_width);
-                any_right_overflow |= overflow;
+                let content = if is_selected {
+                    selection_highlight_line(content, bg_range_selection())
+                } else if is_cursor {
+                    cursor_highlight_line(content)
+                } else {
+                    content
+                };
                 let mut exp_item = ListItem::new(content);
-                if is_cursor {
+                if is_selected {
+                    exp_item = exp_item.style(Style::default().bg(bg_range_selection()));
+                    cursor_handled = true;
+                } else if is_cursor {
                     exp_item = exp_item.style(Style::default().bg(cursor_bg()));
                     cursor_handled = true;
                 } else {
@@ -1964,9 +2109,11 @@ fn render_unified(
                     header_line
                 };
                 let mut header_item = ListItem::new(header_line);
-                if is_cursor && !is_selected {
+                if is_selected {
+                    header_item = header_item.style(Style::default().bg(bg_range_selection()));
+                } else if is_cursor {
                     header_item = header_item.style(Style::default().bg(cursor_bg()));
-                } else if !is_selected {
+                } else {
                     header_item = header_item.style(Style::default().bg(bg_hunk_header()));
                 }
                 if is_cursor || is_selected {
@@ -1983,24 +2130,58 @@ fn render_unified(
                 };
                 let ln_sep: String = "─".repeat(ln_col_width as usize);
                 ln_items.push(ListItem::new(Span::styled(ln_sep, ln_header_style)));
+                while gutter_colors.len() + 1 < ln_items.len() {
+                    gutter_colors.push(None);
+                }
+                gutter_colors.push(Some(GutterCell {
+                    fg: fg_hunk_sep(),
+                    bg: bg_hunk_header(),
+                    bar: "─",
+                    sign: "─",
+                    sign_bg: Some(bg_hunk_header()),
+                }));
             }
             UnifiedRow::IndentFold { block_count } => {
                 let fold_text = format!(" ⋯ {} re-indented lines ⋯", block_count / 2);
-                let fold_style = fold_placeholder_style(is_cursor);
-                let mut item = ListItem::new(Line::from(Span::styled(fold_text, fold_style)));
-                if is_cursor {
-                    item = item.style(Style::default().bg(cursor_bg()));
+                let (fold_style, row_bg, ln_s) = if is_selected {
+                    (
+                        Style::default()
+                            .fg(super::syntax::fg_fold())
+                            .bg(bg_range_selection()),
+                        bg_range_selection(),
+                        Style::default().fg(fg_ln_cursor()).bg(bg_range_selection()),
+                    )
+                } else if is_cursor {
+                    (
+                        fold_placeholder_style(true),
+                        cursor_bg(),
+                        Style::default().fg(fg_ln_cursor()).bg(cursor_bg()),
+                    )
+                } else {
+                    let s = fold_placeholder_style(false);
+                    (s, bg_fold(), s)
+                };
+                if is_cursor || is_selected {
                     cursor_handled = true;
                 }
-                items.push(item);
-                ln_items.push(ListItem::new(Span::styled(
-                    fold_placeholder_gutter(ln_col_width),
-                    if is_cursor {
-                        Style::default().fg(fg_ln_cursor()).bg(cursor_bg())
-                    } else {
-                        fold_style
-                    },
-                )));
+                items.push(
+                    ListItem::new(Line::from(Span::styled(fold_text, fold_style)))
+                        .style(Style::default().bg(row_bg)),
+                );
+                ln_items.push(
+                    ListItem::new(Span::styled(fold_placeholder_gutter(ln_col_width), ln_s))
+                        .style(Style::default().bg(row_bg)),
+                );
+                while gutter_colors.len() + 1 < ln_items.len() {
+                    gutter_colors.push(None);
+                }
+                gutter_colors.push(Some(GutterCell {
+                    fg: bg_fold(),
+                    bg: bg_fold(),
+                    bar: " ",
+                    sign: " ",
+                    sign_bg: Some(bg_fold()),
+                }));
             }
             UnifiedRow::MovedHeader { line_idx } => {
                 let aline = &annotated.lines[*line_idx];
@@ -2135,36 +2316,48 @@ fn render_unified(
                     }
                 };
                 let gutter_color = match (aline.kind, aline.is_moved, is_critical) {
-                    (AnnotatedLineKind::Added, true, _) => Some((
-                        crate::ui::theme::blue(),
-                        bg_gutter_moved_added(),
-                        gutter_ch,
-                        sign_ch,
-                    )),
-                    (AnnotatedLineKind::Added, false, true) => Some((
-                        fg_gutter_added_critical(),
-                        bg_gutter_added_critical(),
-                        gutter_ch,
-                        sign_ch,
-                    )),
-                    (AnnotatedLineKind::Added, false, false) => {
-                        Some((fg_gutter_added(), bg_gutter_added(), gutter_ch, sign_ch))
-                    }
-                    (AnnotatedLineKind::Removed, true, _) => Some((
-                        crate::ui::theme::magenta(),
-                        bg_gutter_moved_removed(),
-                        gutter_ch,
-                        sign_ch,
-                    )),
-                    (AnnotatedLineKind::Removed, false, true) => Some((
-                        fg_gutter_removed_critical(),
-                        bg_gutter_removed_critical(),
-                        gutter_ch,
-                        sign_ch,
-                    )),
-                    (AnnotatedLineKind::Removed, false, false) => {
-                        Some((fg_gutter_removed(), bg_gutter_removed(), gutter_ch, sign_ch))
-                    }
+                    (AnnotatedLineKind::Added, true, _) => Some(GutterCell {
+                        fg: crate::ui::theme::blue(),
+                        bg: bg_gutter_moved_added(),
+                        bar: gutter_ch,
+                        sign: sign_ch,
+                        sign_bg: Some(bg_gutter_moved_added()),
+                    }),
+                    (AnnotatedLineKind::Added, false, true) => Some(GutterCell {
+                        fg: fg_gutter_added_critical(),
+                        bg: bg_gutter_added_critical(),
+                        bar: gutter_ch,
+                        sign: sign_ch,
+                        sign_bg: Some(bg_gutter_added_critical()),
+                    }),
+                    (AnnotatedLineKind::Added, false, false) => Some(GutterCell {
+                        fg: fg_gutter_added(),
+                        bg: bg_gutter_added(),
+                        bar: gutter_ch,
+                        sign: sign_ch,
+                        sign_bg: Some(bg_gutter_added()),
+                    }),
+                    (AnnotatedLineKind::Removed, true, _) => Some(GutterCell {
+                        fg: crate::ui::theme::magenta(),
+                        bg: bg_gutter_moved_removed(),
+                        bar: gutter_ch,
+                        sign: sign_ch,
+                        sign_bg: Some(bg_gutter_moved_removed()),
+                    }),
+                    (AnnotatedLineKind::Removed, false, true) => Some(GutterCell {
+                        fg: fg_gutter_removed_critical(),
+                        bg: bg_gutter_removed_critical(),
+                        bar: gutter_ch,
+                        sign: sign_ch,
+                        sign_bg: Some(bg_gutter_removed_critical()),
+                    }),
+                    (AnnotatedLineKind::Removed, false, false) => Some(GutterCell {
+                        fg: fg_gutter_removed(),
+                        bg: bg_gutter_removed(),
+                        bar: gutter_ch,
+                        sign: sign_ch,
+                        sign_bg: Some(bg_gutter_removed()),
+                    }),
                     _ => None,
                 };
                 while gutter_colors.len() + 1 < ln_items.len() {
@@ -2252,7 +2445,7 @@ fn render_unified(
                 };
                 let mut item = ListItem::new(diff_line);
                 if is_selected {
-                    // bg already applied at span level
+                    item = item.style(Style::default().bg(sel_bg));
                 } else if is_match {
                     let bg = if is_focused_match {
                         crate::ui::theme::search_match_focused_bg()
@@ -2427,20 +2620,71 @@ fn render_unified(
     }
     let gutter_items: Vec<ListItem> = gutter_colors
         .iter()
-        .map(|color| match color {
-            Some((fg, bg, ch, _sign)) => {
-                ListItem::new(Span::styled(*ch, Style::default().fg(*fg).bg(*bg)))
+        .enumerate()
+        .map(|(vis_offset, color)| {
+            let row_idx = pre_scroll + vis_offset;
+            let row_cursor = focused && row_idx == cursor;
+            let row_selected = sel_range.is_some_and(|(s, e)| row_idx >= s && row_idx <= e);
+            match color {
+                Some(cell) if row_selected => ListItem::new(Span::styled(
+                    cell.bar,
+                    Style::default().fg(cell.fg).bg(bg_range_selection()),
+                )),
+                Some(cell) if row_cursor => ListItem::new(Span::styled(
+                    cell.bar,
+                    Style::default().fg(cell.fg).bg(if cell.bar == " " {
+                        cursor_bg()
+                    } else {
+                        brighten_color(cell.bg)
+                    }),
+                )),
+                Some(cell) => ListItem::new(Span::styled(
+                    cell.bar,
+                    Style::default().fg(cell.fg).bg(cell.bg),
+                )),
+                None if row_selected => {
+                    ListItem::new(Span::styled(" ", Style::default().bg(bg_range_selection())))
+                }
+                None if row_cursor => {
+                    ListItem::new(Span::styled(" ", Style::default().bg(cursor_bg())))
+                }
+                None => ListItem::new(Span::raw(" ")),
             }
-            None => ListItem::new(Span::raw(" ")),
         })
         .collect();
     let gap_items: Vec<ListItem> = gutter_colors
         .iter()
-        .map(|color| match color {
-            Some((fg, bg, _ch, sign)) => {
-                ListItem::new(Span::styled(*sign, Style::default().fg(*fg).bg(*bg)))
+        .enumerate()
+        .map(|(vis_offset, color)| {
+            let row_idx = pre_scroll + vis_offset;
+            let row_cursor = focused && row_idx == cursor;
+            let row_selected = sel_range.is_some_and(|(s, e)| row_idx >= s && row_idx <= e);
+            match color {
+                Some(cell) if row_selected => ListItem::new(Span::styled(
+                    cell.sign,
+                    Style::default().fg(cell.fg).bg(bg_range_selection()),
+                )),
+                Some(cell) if row_cursor => {
+                    let bg = match cell.sign_bg {
+                        Some(bg) if cell.sign != " " => brighten_color(bg),
+                        _ => cursor_bg(),
+                    };
+                    ListItem::new(Span::styled(cell.sign, Style::default().fg(cell.fg).bg(bg)))
+                }
+                Some(cell) => match cell.sign_bg {
+                    Some(bg) => {
+                        ListItem::new(Span::styled(cell.sign, Style::default().fg(cell.fg).bg(bg)))
+                    }
+                    None => ListItem::new(Span::raw(cell.sign)),
+                },
+                None if row_selected => {
+                    ListItem::new(Span::styled(" ", Style::default().bg(bg_range_selection())))
+                }
+                None if row_cursor => {
+                    ListItem::new(Span::styled(" ", Style::default().bg(cursor_bg())))
+                }
+                None => ListItem::new(Span::raw(" ")),
             }
-            None => ListItem::new(Span::raw(" ")),
         })
         .collect();
 
@@ -2470,7 +2714,7 @@ fn render_unified(
     let mut maps = layout.maps.clone();
     maps.fold_anchor = Arc::new(fold_anchor_cursor_map);
 
-    // Sticky hunk header: overlay the function name at the top of the code area
+    // Sticky hunk header: overlay the function name across the full top row
     if let Some(header) = sticky_header
         && show_sticky_header
     {
@@ -2478,9 +2722,9 @@ fn render_unified(
         if !display_name.is_empty() {
             let sticky_bg = crate::ui::theme::surface_sticky();
             let sticky_area = ratatui::layout::Rect {
-                x: code_area.x,
-                y: code_area.y,
-                width: code_area.width,
+                x: content_area.x,
+                y: content_area.y,
+                width: content_area.width,
                 height: 1,
             };
             let sticky_line = Line::from(vec![
@@ -3335,5 +3579,195 @@ mod tests {
                 "{nerd_pending}"
             );
         });
+    }
+
+    #[test]
+    fn unified_comment_wrap_width_accounts_for_gutter_gap() {
+        let file = DiffFile::from_patch("src/lib.rs", "@@ -1,2 +1,2 @@\n a\n+b", "modified");
+        let wide = unified_column_layout_with_wrap(&file, 100, true);
+        assert_eq!(Some(wide.comment_wrap_width), wide.code_wrap_width);
+        let narrow = unified_column_layout_with_wrap(&file, 60, false);
+        assert_eq!(Some(narrow.comment_wrap_width), narrow.code_wrap_width);
+    }
+
+    #[test]
+    fn unified_range_selection_and_cursor_fill_full_row_and_gutter() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = crate::app::App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.set_review_screen_for_test(DiffFocus::DiffContent);
+        app.set_diff_files_for_test(vec![DiffFile::from_patch(
+            "src/lib.rs",
+            "@@ -1,3 +1,3 @@\n short\n \n+added",
+            "modified",
+        )]);
+        // Cursor on context row 1 ("short") without selection -> gutter cols also get cursor_bg.
+        app.set_diff_cursor_for_test(1);
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        // y=0 border, y=1 file header, y=2 row0 (hunk), y=3 row1 ("short"), y=4 row2 (blank)
+        assert_eq!(
+            buf.cell((1, 3)).unwrap().bg,
+            cursor_bg(),
+            "cursor row gutter bar should have cursor_bg"
+        );
+        assert_eq!(
+            buf.cell((2, 3)).unwrap().bg,
+            cursor_bg(),
+            "cursor row gutter gap should have cursor_bg"
+        );
+
+        // Start visual range selection across rows 1..=2 (short line + blank line).
+        app.handle_key_for_test(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char(' '),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        app.set_diff_cursor_for_test(2);
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        // Rightmost inner cell (x=58) on both short line (y=3) and blank line (y=4) must have selection bg.
+        assert_eq!(buf.cell((58, 3)).unwrap().bg, bg_range_selection());
+        assert_eq!(buf.cell((58, 4)).unwrap().bg, bg_range_selection());
+        // Gutter columns on selected rows must also carry selection bg.
+        assert_eq!(buf.cell((1, 3)).unwrap().bg, bg_range_selection());
+        assert_eq!(buf.cell((2, 4)).unwrap().bg, bg_range_selection());
+        UNIFIED_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    #[test]
+    fn unified_fold_rows_fill_full_width_and_cursor_overrides_adaptive_fold() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = crate::app::App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.set_review_screen_for_test(DiffFocus::DiffContent);
+        let mut patch = String::from("@@ -1,14 +1,14 @@\n-old_a\n+new_a\n");
+        for i in 1..=10 {
+            patch.push_str(&format!(" ctx_{i}\n"));
+        }
+        patch.push_str("-old_b\n+new_b\n");
+        app.set_diff_files_for_test(vec![DiffFile::from_patch("src/lib.rs", &patch, "modified")]);
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+        app.set_diff_cursor_for_test(0);
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let fold_y = (0..14)
+            .find(|&y| {
+                (0..80)
+                    .map(|x| buf.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+                    .contains("⋯")
+            })
+            .expect("adaptive fold row should render");
+        // Non-cursor fold row should carry bg_fold all the way to the right edge.
+        assert_eq!(buf.cell((78, fold_y)).unwrap().bg, bg_fold());
+
+        // Move cursor onto the adaptive fold row: both text and trailing cells should use cursor_bg.
+        let fold_row_idx = (fold_y - 2) as usize;
+        app.set_diff_cursor_for_test(fold_row_idx);
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text_x = (0..80)
+            .find(|&x| buf.cell((x, fold_y)).unwrap().symbol() == "⋯")
+            .unwrap();
+        assert_eq!(buf.cell((text_x, fold_y)).unwrap().bg, cursor_bg());
+        assert_eq!(buf.cell((78, fold_y)).unwrap().bg, cursor_bg());
+        UNIFIED_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    #[test]
+    fn unified_expanded_context_wraps_when_code_wrapping_is_active() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = crate::app::App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.set_diff_files_for_test(vec![DiffFile::from_patch(
+            "src/lib.rs",
+            "@@ -1,1 +1,1 @@\n head\n@@ -5,1 +5,1 @@\n tail",
+            "modified",
+        )]);
+        app.set_expanded_range_for_test(
+            0,
+            1,
+            vec!["let long_expanded_line_prefix = compute_expanded_tail_marker();".to_string()],
+        );
+
+        // Width 45 (< NARROW_UNIFIED_DIFF_WIDTH) enables code wrapping.
+        let mut terminal = Terminal::new(TestBackend::new(45, 12)).unwrap();
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let rendered: String = (0..12)
+            .map(|y| {
+                (0..45)
+                    .map(|x| buf.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("tail_marker"),
+            "wrapped expanded context should preserve tail text:\n{rendered}"
+        );
+        assert!(
+            rendered.contains('↪'),
+            "wrapped expanded context continuation row should show wrap arrow:\n{rendered}"
+        );
+        UNIFIED_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    #[test]
+    fn unified_sticky_header_covers_gutter_and_line_number_columns() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = crate::app::App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        let patch = "@@ -1,3 +1,3 @@ fn scope_name()\n-old1\n+new1\n line2\n line3\n line4\n line5\n line6\n line7";
+        app.set_diff_files_for_test(vec![DiffFile::from_patch("src/lib.rs", patch, "modified")]);
+        app.set_diff_scroll_for_test(1);
+        app.set_diff_cursor_for_test(2);
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 7)).unwrap();
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        // Top content row is y=2 (border y=0, file header y=1).
+        let sticky_bg = crate::ui::theme::surface_sticky();
+        assert_eq!(
+            buf.cell((1, 2)).unwrap().bg,
+            sticky_bg,
+            "sticky header should cover gutter column instead of leaving stale diff gutter"
+        );
+        assert_eq!(
+            buf.cell((4, 2)).unwrap().bg,
+            sticky_bg,
+            "sticky header should cover line number column"
+        );
+        UNIFIED_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
     }
 }

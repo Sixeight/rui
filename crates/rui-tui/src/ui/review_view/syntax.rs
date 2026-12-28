@@ -858,6 +858,15 @@ pub(super) fn side_cell_to_line(
             };
             Line::from(maybe_ws(spans))
         }
+        SideCell::ExpandedContext(s) => {
+            let expanded_bg = crate::ui::theme::expanded_context_bg();
+            let spans = if let Some(pre) = precomputed {
+                spans_from_precomputed(pre, Some(expanded_bg), true)
+            } else {
+                cached_highlight(s, syntax, context, Some(expanded_bg), true)
+            };
+            Line::from(maybe_ws(spans))
+        }
         SideCell::Removed(s, paired) => {
             let solo_bg = if is_reformat_significant {
                 bg_removed_emph()
@@ -926,7 +935,7 @@ pub(super) fn side_cell_to_line(
         SideCell::HunkHeader(s, bc, badge, gap) => {
             hunk_header_line_with_badge_and_gap(s, panel_w, bc.as_deref(), *badge, *gap)
         }
-        SideCell::CommentLine(line) => line.clone(),
+        SideCell::CommentLine(line, _) => line.clone(),
     }
 }
 

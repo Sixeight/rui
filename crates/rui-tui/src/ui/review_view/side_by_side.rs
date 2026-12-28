@@ -30,14 +30,15 @@ use super::helpers::{
     contains_case_insensitive_lower, cursor_highlight_line, diff_file_title_line, diff_search_line,
     display_file_path, fold_placeholder_gutter, highlight_search_in_line, hunk_review_hint_label,
     moved_block_label, moved_block_marker, moved_line_no_marker, reaction_summary_spans,
-    selection_highlight_line, unresolved_comment_count_for_file,
+    selection_highlight_line, unresolved_comment_count_for_file, wrap_line,
 };
 use super::markdown::cached_markdown_to_lines;
 use super::syntax::{
-    append_line_length_marker, bg_added, bg_diff_file_header, bg_empty, bg_fold, bg_moved_added,
-    bg_moved_removed, bg_pending, bg_range_selection, bg_removed, brighten_color, cursor_bg,
-    fg_comment_bar, fg_comment_body, fg_comment_border, fg_comment_header, fg_line_number,
-    fg_panel_separator, fg_pending_body, fg_pending_border, fg_pending_header, find_syntax,
+    append_line_length_marker, bg_added, bg_comment_card, bg_diff_file_header, bg_empty, bg_fold,
+    bg_hunk_header, bg_moved_added, bg_moved_removed, bg_pending, bg_range_selection, bg_removed,
+    brighten_color, cursor_bg, fg_comment_bar, fg_comment_body, fg_comment_border,
+    fg_comment_header, fg_hunk_sep, fg_line_number, fg_panel_separator, fg_pending_bar,
+    fg_pending_body, fg_pending_border, fg_pending_header, find_syntax,
     precompute_file_highlights_with_source, review_border, side_cell_to_line,
 };
 use super::unified::{wrap_styled_code_line, wrapped_code_row_count};
@@ -46,13 +47,14 @@ use super::unified::{wrap_styled_code_line, wrapped_code_row_count};
 pub(super) enum SideCell {
     Empty,
     Context(String),
+    ExpandedContext(String),
     Removed(String, Option<String>),
     Added(String, Option<String>),
     Header(String),
     /// Collapsed density / indent / adaptive fold placeholder.
     Fold(String),
     HunkHeader(String, Option<String>, Option<&'static str>, Option<usize>),
-    CommentLine(Line<'static>),
+    CommentLine(Line<'static>, Option<Color>),
 }
 
 #[derive(Clone)]
@@ -70,10 +72,7 @@ pub(super) struct SideBySideRow {
     pub(super) wrap_offset: usize,
 }
 
-fn side_code_wrap_width(panel_width: u16, max_line: u64, wrap_lines: bool) -> Option<usize> {
-    if !wrap_lines {
-        return None;
-    }
+fn side_code_column_width(panel_width: u16, max_line: u64) -> usize {
     let inner_w = panel_width.saturating_sub(2);
     let half_w = inner_w.saturating_sub(1) / 2;
     let ln_w = if max_line == 0 {
@@ -82,7 +81,11 @@ fn side_code_wrap_width(panel_width: u16, max_line: u64, wrap_lines: bool) -> Op
         (max_line.to_string().len() + 1) as u16
     };
     let prefix = if ln_w > 0 { 2 + ln_w } else { 1 };
-    Some((half_w.saturating_sub(prefix) as usize).max(1))
+    (half_w.saturating_sub(prefix) as usize).max(1)
+}
+
+fn side_code_wrap_width(panel_width: u16, max_line: u64, wrap_lines: bool) -> Option<usize> {
+    wrap_lines.then(|| side_code_column_width(panel_width, max_line))
 }
 
 struct SideLayoutSource<T> {
@@ -160,8 +163,8 @@ fn build_side_layout_indices(
         if matches!(&row.left, SideCell::HunkHeader(_, _, _, _)) {
             hunk_header_rows.push(row_idx);
         }
-        if matches!(row.left, SideCell::CommentLine(_))
-            || matches!(row.right, SideCell::CommentLine(_))
+        if matches!(row.left, SideCell::CommentLine(_, _))
+            || matches!(row.right, SideCell::CommentLine(_, _))
         {
             overview_markers.push((row_idx, crate::ui::scrollbar::OverviewMark::Comment));
         } else if matches!(row.left, SideCell::Removed(_, _)) {
@@ -249,7 +252,10 @@ fn cluster_header_row(summary: &str) -> SideBySideRow {
 
 fn side_cell_content(cell: &SideCell) -> Option<&str> {
     match cell {
-        SideCell::Context(s) | SideCell::Removed(s, _) | SideCell::Added(s, _) => Some(s),
+        SideCell::Context(s)
+        | SideCell::ExpandedContext(s)
+        | SideCell::Removed(s, _)
+        | SideCell::Added(s, _) => Some(s),
         _ => None,
     }
 }
@@ -313,8 +319,11 @@ pub(super) fn side_cell_bg(cell: &SideCell, is_moved: bool) -> Option<Color> {
         }),
         SideCell::Empty => Some(bg_empty()),
         SideCell::Context(_) => None,
+        SideCell::ExpandedContext(_) => Some(crate::ui::theme::expanded_context_bg()),
         SideCell::Fold(_) => Some(bg_fold()),
-        _ => None,
+        SideCell::HunkHeader(_, _, _, _) => Some(bg_hunk_header()),
+        SideCell::CommentLine(_, bg) => *bg,
+        SideCell::Header(_) => None,
     }
 }
 
@@ -419,12 +428,13 @@ fn moved_row_marker(
 pub(super) fn side_cell_matches(cell: &SideCell, query_lower: &str) -> bool {
     let text = match cell {
         SideCell::Context(s)
+        | SideCell::ExpandedContext(s)
         | SideCell::Removed(s, _)
         | SideCell::Added(s, _)
         | SideCell::Header(s)
         | SideCell::Fold(s)
         | SideCell::HunkHeader(s, _, _, _) => s,
-        SideCell::Empty | SideCell::CommentLine(_) => return false,
+        SideCell::Empty | SideCell::CommentLine(_, _) => return false,
     };
     contains_case_insensitive_lower(text, query_lower)
 }
@@ -433,6 +443,7 @@ pub(super) fn is_left_diff_match(cell: &SideCell, query_lower: &str) -> bool {
     match cell {
         SideCell::Removed(s, _)
         | SideCell::Context(s)
+        | SideCell::ExpandedContext(s)
         | SideCell::Header(s)
         | SideCell::Fold(s) => contains_case_insensitive_lower(s, query_lower),
         _ => false,
@@ -450,11 +461,12 @@ fn comment_side_rows(
     thread: &CommentThread,
     comments_version: usize,
     syntax_ctx: Option<(&SyntaxSet, &Theme)>,
+    wrap_width: usize,
 ) -> Vec<SideBySideRow> {
     let mut rows = Vec::new();
-    let border_style = Style::default().fg(fg_comment_border());
-    let body_style = Style::default().fg(fg_comment_body());
-    let empty_style = Style::default();
+    let card_bg = bg_comment_card();
+    let border_style = Style::default().fg(fg_comment_border()).bg(card_bg);
+    let bar_style = Style::default().fg(fg_comment_bar()).bg(card_bg);
     let on_right = thread.side == "RIGHT";
 
     let make_row = |content: SideCell, empty: SideCell| -> SideBySideRow {
@@ -489,9 +501,9 @@ fn comment_side_rows(
         }
     };
 
-    let empty_cell = || SideCell::CommentLine(Line::from(Span::styled(String::new(), empty_style)));
-    let styled_cell =
-        |text: String, style: Style| SideCell::CommentLine(Line::from(Span::styled(text, style)));
+    let empty_cell = || SideCell::CommentLine(Line::default(), None);
+    let card_cell = |line: Line<'static>| SideCell::CommentLine(line, Some(card_bg));
+    let styled_cell = |text: String, style: Style| card_cell(Line::from(Span::styled(text, style)));
 
     // Top border
     rows.push(make_row(
@@ -502,48 +514,50 @@ fn comment_side_rows(
     for (ci, comment) in thread.comments.iter().enumerate() {
         if ci > 0 {
             rows.push(make_row(
-                styled_cell("│ ".to_string(), Style::default().fg(fg_comment_bar())),
+                styled_cell("│ ".to_string(), bar_style),
                 empty_cell(),
             ));
         }
         let indent = if ci > 0 { "  " } else { "" };
-        let header_text = format!(
-            "│ {indent}@{}  {}",
-            comment.author,
-            format_datetime(&comment.created_at)
-        );
-        let header_style = Style::default()
-            .fg(fg_comment_header())
-            .add_modifier(Modifier::BOLD);
-        rows.push(make_row(
-            styled_cell(header_text, header_style),
-            empty_cell(),
-        ));
+        let header = Line::from(vec![
+            Span::styled("│ ", bar_style),
+            Span::styled(
+                format!("{indent}@{}", comment.author),
+                Style::default()
+                    .fg(fg_comment_header())
+                    .bg(card_bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {}", format_datetime(&comment.created_at)),
+                Style::default()
+                    .fg(crate::ui::theme::dark_gray())
+                    .bg(card_bg),
+            ),
+        ]);
+        rows.push(make_row(card_cell(header), empty_cell()));
         let bar_prefix = if ci > 0 { "│   " } else { "│ " };
-        let bar_style = Style::default().fg(fg_comment_bar());
+        let bar_width = if ci > 0 { 4 } else { 2 };
+        let body_width = wrap_width.saturating_sub(bar_width);
         for md_line in cached_markdown_to_lines(
             &comment.body,
             fg_comment_body(),
-            None,
+            Some(card_bg),
             comments_version,
             syntax_ctx,
         ) {
-            let mut spans = vec![Span::styled(bar_prefix, bar_style)];
-            spans.extend(md_line.spans);
-            rows.push(make_row(
-                SideCell::CommentLine(Line::from(spans)),
-                empty_cell(),
-            ));
+            for wrapped in wrap_line(md_line, body_width) {
+                let mut spans = vec![Span::styled(bar_prefix, bar_style)];
+                spans.extend(wrapped.spans);
+                rows.push(make_row(card_cell(Line::from(spans)), empty_cell()));
+            }
         }
         if let Some(reactions) = reaction_summary_spans(&comment.reactions) {
             rows.push(make_row(
-                styled_cell(format!("{bar_prefix} "), body_style),
+                styled_cell(format!("{bar_prefix} "), bar_style),
                 empty_cell(),
             ));
-            rows.push(make_row(
-                SideCell::CommentLine(Line::from(reactions)),
-                empty_cell(),
-            ));
+            rows.push(make_row(card_cell(Line::from(reactions)), empty_cell()));
         }
     }
 
@@ -556,82 +570,103 @@ fn comment_side_rows(
     rows
 }
 
-fn comment_side_reaction_targets(
+fn comment_side_thread_targets(
     thread: &CommentThread,
-) -> Vec<Option<crate::types::ReactionTarget>> {
-    let mut targets = Vec::new();
-    let first_target = thread
-        .comments
-        .first()
-        .map(|comment| crate::types::ReactionTarget::ReviewComment(comment.id));
-
-    targets.push(first_target.clone());
-
-    for (ci, comment) in thread.comments.iter().enumerate() {
-        let comment_target = Some(crate::types::ReactionTarget::ReviewComment(comment.id));
-
-        if ci > 0 {
-            targets.push(comment_target.clone());
-        }
-
-        targets.push(comment_target.clone());
-        let body_lines = comment.body.lines().count().max(1);
-        targets.extend(std::iter::repeat_n(comment_target.clone(), body_lines));
-
-        if !comment.reactions.is_empty() {
-            targets.push(comment_target.clone());
-            targets.push(comment_target);
-        }
-    }
-
-    targets.push(first_target);
-    targets
-}
-
-fn comment_side_reply_targets(thread: &CommentThread) -> Vec<CommentTarget> {
-    let mut targets = Vec::new();
-    let first_target = thread
+    comments_version: usize,
+    syntax_ctx: Option<(&SyntaxSet, &Theme)>,
+    wrap_width: usize,
+) -> (
+    Vec<CommentTarget>,
+    Vec<Option<crate::types::ReactionTarget>>,
+) {
+    let mut reply_targets = Vec::new();
+    let mut reaction_targets = Vec::new();
+    let first_reply = thread
         .comments
         .first()
         .map(|comment| CommentTarget::Reply {
             comment_id: comment.id,
         })
         .unwrap_or(CommentTarget::None);
+    let first_reaction = thread
+        .comments
+        .first()
+        .map(|comment| crate::types::ReactionTarget::ReviewComment(comment.id));
 
-    targets.push(first_target.clone());
+    reply_targets.push(first_reply.clone());
+    reaction_targets.push(first_reaction.clone());
 
     for (ci, comment) in thread.comments.iter().enumerate() {
-        let comment_target = CommentTarget::Reply {
+        let comment_reply = CommentTarget::Reply {
             comment_id: comment.id,
         };
+        let comment_reaction = Some(crate::types::ReactionTarget::ReviewComment(comment.id));
 
         if ci > 0 {
-            targets.push(comment_target.clone());
+            reply_targets.push(comment_reply.clone());
+            reaction_targets.push(comment_reaction.clone());
         }
 
-        targets.push(comment_target.clone());
-        let body_lines = comment.body.lines().count().max(1);
-        targets.extend(std::iter::repeat_n(comment_target.clone(), body_lines));
+        reply_targets.push(comment_reply.clone());
+        reaction_targets.push(comment_reaction.clone());
+
+        let bar_width = if ci > 0 { 4 } else { 2 };
+        let body_width = wrap_width.saturating_sub(bar_width);
+        for md_line in cached_markdown_to_lines(
+            &comment.body,
+            fg_comment_body(),
+            Some(bg_comment_card()),
+            comments_version,
+            syntax_ctx,
+        ) {
+            let wrapped_count = wrap_line(md_line, body_width).len();
+            reply_targets.extend(std::iter::repeat_n(comment_reply.clone(), wrapped_count));
+            reaction_targets.extend(std::iter::repeat_n(comment_reaction.clone(), wrapped_count));
+        }
 
         if !comment.reactions.is_empty() {
-            targets.push(comment_target.clone());
-            targets.push(comment_target);
+            reply_targets.push(comment_reply.clone());
+            reply_targets.push(comment_reply);
+            reaction_targets.push(comment_reaction.clone());
+            reaction_targets.push(comment_reaction);
         }
     }
 
-    targets.push(first_target);
-    targets
+    reply_targets.push(first_reply);
+    reaction_targets.push(first_reaction);
+    (reply_targets, reaction_targets)
+}
+
+#[cfg(test)]
+fn comment_side_reaction_targets(
+    thread: &CommentThread,
+    comments_version: usize,
+    syntax_ctx: Option<(&SyntaxSet, &Theme)>,
+    wrap_width: usize,
+) -> Vec<Option<crate::types::ReactionTarget>> {
+    comment_side_thread_targets(thread, comments_version, syntax_ctx, wrap_width).1
+}
+
+#[cfg(test)]
+fn comment_side_reply_targets(
+    thread: &CommentThread,
+    comments_version: usize,
+    syntax_ctx: Option<(&SyntaxSet, &Theme)>,
+    wrap_width: usize,
+) -> Vec<CommentTarget> {
+    comment_side_thread_targets(thread, comments_version, syntax_ctx, wrap_width).0
 }
 
 fn pending_comment_side_rows(
     comment: &PendingReviewComment,
     comments_version: usize,
     syntax_ctx: Option<(&SyntaxSet, &Theme)>,
+    wrap_width: usize,
 ) -> Vec<SideBySideRow> {
     let mut rows = Vec::new();
-    let border_style = Style::default().fg(fg_pending_border()).bg(bg_pending());
-    let body_style = Style::default().fg(fg_pending_body()).bg(bg_pending());
-    let empty_style = Style::default().bg(bg_pending());
+    let pending_bg = bg_pending();
+    let border_style = Style::default().fg(fg_pending_border()).bg(pending_bg);
+    let bar_style = Style::default().fg(fg_pending_bar()).bg(pending_bg);
     let on_right = comment.side == "RIGHT";
 
     let make_row = |content: SideCell, empty: SideCell| -> SideBySideRow {
@@ -666,43 +701,44 @@ fn pending_comment_side_rows(
         }
     };
 
-    let empty_cell = || SideCell::CommentLine(Line::from(Span::styled(String::new(), empty_style)));
+    let empty_cell = || SideCell::CommentLine(Line::default(), None);
+    let pending_cell = |line: Line<'static>| SideCell::CommentLine(line, Some(pending_bg));
     let styled_cell =
-        |text: String, style: Style| SideCell::CommentLine(Line::from(Span::styled(text, style)));
+        |text: String, style: Style| pending_cell(Line::from(Span::styled(text, style)));
 
     rows.push(make_row(
         styled_cell("╭── pending".to_string(), border_style),
         empty_cell(),
     ));
 
-    let header_style = Style::default()
-        .fg(fg_pending_header())
-        .bg(bg_pending())
-        .add_modifier(Modifier::BOLD);
-    rows.push(make_row(
-        styled_cell(
+    let header = Line::from(vec![
+        Span::styled("│ ", bar_style),
+        Span::styled(
             format!(
-                "│ {} You (pending)",
+                "{} You (pending)",
                 crate::ui::icons::pending_comment_symbol()
             ),
-            header_style,
+            Style::default()
+                .fg(fg_pending_header())
+                .bg(pending_bg)
+                .add_modifier(Modifier::BOLD),
         ),
-        empty_cell(),
-    ));
+    ]);
+    rows.push(make_row(pending_cell(header), empty_cell()));
 
+    let body_width = wrap_width.saturating_sub(2);
     for md_line in cached_markdown_to_lines(
         &comment.body,
         fg_pending_body(),
-        Some(bg_pending()),
+        Some(pending_bg),
         comments_version,
         syntax_ctx,
     ) {
-        let mut spans = vec![Span::styled("│ ", body_style)];
-        spans.extend(md_line.spans);
-        rows.push(make_row(
-            SideCell::CommentLine(Line::from(spans)),
-            empty_cell(),
-        ));
+        for wrapped in wrap_line(md_line, body_width) {
+            let mut spans = vec![Span::styled("│ ", bar_style)];
+            spans.extend(wrapped.spans);
+            rows.push(make_row(pending_cell(Line::from(spans)), empty_cell()));
+        }
     }
 
     rows.push(make_row(
@@ -713,12 +749,20 @@ fn pending_comment_side_rows(
     rows
 }
 
-fn side_comment_row_count(thread: &CommentThread, comments_version: usize) -> usize {
-    comment_side_rows(thread, comments_version, None).len()
+fn side_comment_row_count(
+    thread: &CommentThread,
+    comments_version: usize,
+    wrap_width: usize,
+) -> usize {
+    comment_side_rows(thread, comments_version, None, wrap_width).len()
 }
 
-fn side_pending_row_count(comment: &PendingReviewComment, comments_version: usize) -> usize {
-    pending_comment_side_rows(comment, comments_version, None).len()
+fn side_pending_row_count(
+    comment: &PendingReviewComment,
+    comments_version: usize,
+    wrap_width: usize,
+) -> usize {
+    pending_comment_side_rows(comment, comments_version, None, wrap_width).len()
 }
 
 /// Build a mapping from diff_idx to annotated line index.
@@ -743,8 +787,8 @@ fn record_indent_fold(
 fn expanded_context_row(line: &str, old_line: usize, new_line: usize) -> SideBySideRow {
     let line = crate::types::replace_tabs(line);
     SideBySideRow {
-        left: SideCell::Context(line.clone()),
-        right: SideCell::Context(line),
+        left: SideCell::ExpandedContext(line.clone()),
+        right: SideCell::ExpandedContext(line),
         left_line_no: Some(old_line as u64),
         right_line_no: Some(new_line as u64),
         left_diff_idx: None,
@@ -768,6 +812,7 @@ struct SideLayoutInput<'a> {
     density_fold_expanded: &'a HashSet<(usize, usize)>,
     indent_fold_expanded: &'a HashSet<(usize, usize)>,
     moved_code: &'a MovedCodeMap,
+    comment_wrap_width: usize,
     code_wrap_width: Option<usize>,
 }
 
@@ -795,6 +840,7 @@ fn build_side_by_side_layout(
         .unwrap_or_default();
     let comments_version = input.comments_version;
     let syntax_ctx = Some(input.syntax_ctx);
+    let comment_wrap_width = input.comment_wrap_width;
 
     // Helper to record comment/reaction targets for a comment thread span
     let record_thread_targets =
@@ -804,8 +850,12 @@ fn build_side_by_side_layout(
          count: usize,
          thread: &CommentThread| {
             if let Some(first) = thread.comments.first() {
-                let thread_reply_targets = comment_side_reply_targets(thread);
-                let thread_reaction_targets = comment_side_reaction_targets(thread);
+                let (thread_reply_targets, thread_reaction_targets) = comment_side_thread_targets(
+                    thread,
+                    comments_version,
+                    syntax_ctx,
+                    comment_wrap_width,
+                );
                 for idx in start_idx..start_idx + count {
                     if idx < cursor_targets.len() {
                         cursor_targets[idx] = thread_reply_targets
@@ -827,11 +877,12 @@ fn build_side_by_side_layout(
     if let Some(thread_indices) = annotated.comment_map.get(&usize::MAX) {
         for &ti in thread_indices {
             let thread = &threads_slice[ti];
-            let count = side_comment_row_count(thread, comments_version);
+            let count = side_comment_row_count(thread, comments_version, comment_wrap_width);
             let start = row_count;
             let end = row_count + count;
             if end > vis_start && row_count < vis_end {
-                for r in comment_side_rows(thread, comments_version, syntax_ctx) {
+                for r in comment_side_rows(thread, comments_version, syntax_ctx, comment_wrap_width)
+                {
                     if row_count >= vis_start && row_count < vis_end {
                         rows.push(r);
                     }
@@ -857,10 +908,12 @@ fn build_side_by_side_layout(
     if let Some(pending_indices) = annotated.pending_map.get(&usize::MAX) {
         for &pi in pending_indices {
             let pc = &pending_slice[pi];
-            let count = side_pending_row_count(pc, comments_version);
+            let count = side_pending_row_count(pc, comments_version, comment_wrap_width);
             let end = row_count + count;
             if end > vis_start && row_count < vis_end {
-                for r in pending_comment_side_rows(pc, comments_version, syntax_ctx) {
+                for r in
+                    pending_comment_side_rows(pc, comments_version, syntax_ctx, comment_wrap_width)
+                {
                     if row_count >= vis_start && row_count < vis_end {
                         rows.push(r);
                     }
@@ -885,11 +938,17 @@ fn build_side_by_side_layout(
             if let Some(thread_indices) = annotated.comment_map.get(&diff_idx) {
                 for &ti in thread_indices {
                     let thread = &threads_slice[ti];
-                    let count = side_comment_row_count(thread, comments_version);
+                    let count =
+                        side_comment_row_count(thread, comments_version, comment_wrap_width);
                     let start = *row_count;
                     let end = *row_count + count;
                     if end > vis_start && *row_count < vis_end {
-                        for r in comment_side_rows(thread, comments_version, syntax_ctx) {
+                        for r in comment_side_rows(
+                            thread,
+                            comments_version,
+                            syntax_ctx,
+                            comment_wrap_width,
+                        ) {
                             if *row_count >= vis_start && *row_count < vis_end {
                                 rows.push(r);
                             }
@@ -909,10 +968,15 @@ fn build_side_by_side_layout(
             if let Some(pending_indices) = annotated.pending_map.get(&diff_idx) {
                 for &pi in pending_indices {
                     let pc = &pending_slice[pi];
-                    let count = side_pending_row_count(pc, comments_version);
+                    let count = side_pending_row_count(pc, comments_version, comment_wrap_width);
                     let end = *row_count + count;
                     if end > vis_start && *row_count < vis_end {
-                        for r in pending_comment_side_rows(pc, comments_version, syntax_ctx) {
+                        for r in pending_comment_side_rows(
+                            pc,
+                            comments_version,
+                            syntax_ctx,
+                            comment_wrap_width,
+                        ) {
                             if *row_count >= vis_start && *row_count < vis_end {
                                 rows.push(r);
                             }
@@ -1806,6 +1870,7 @@ pub(super) fn build_side_by_side_from_annotated(
         vis_end,
         app,
         hunk_breadcrumbs,
+        80,
         None,
     )
 }
@@ -1819,6 +1884,7 @@ fn build_side_by_side_from_annotated_with_wrap(
     vis_end: usize,
     app: &App,
     hunk_breadcrumbs: &[Option<String>],
+    comment_wrap_width: usize,
     code_wrap_width: Option<usize>,
 ) -> (Vec<SideBySideRow>, usize) {
     let input = SideLayoutInput {
@@ -1832,6 +1898,7 @@ fn build_side_by_side_from_annotated_with_wrap(
         density_fold_expanded: app.density_fold_expanded(),
         indent_fold_expanded: app.indent_fold_expanded(),
         moved_code: app.moved_code(),
+        comment_wrap_width,
         code_wrap_width,
     };
     let (rows, row_count, maps) = build_side_by_side_layout(
@@ -1852,7 +1919,6 @@ struct SideRowsView<'a> {
     file_index: usize,
     syntax: &'a syntect::parsing::SyntaxReference,
     syntax_context: &'a dyn super::syntax::SyntaxContext,
-    annotated: &'a AnnotatedDiff,
     all_rows: &'a [SideBySideRow],
     hunk_header_rows: &'a [usize],
     diff_idx_map: &'a HashMap<usize, usize>,
@@ -1882,7 +1948,6 @@ fn render_side_rows(
         file_index,
         syntax,
         syntax_context,
-        annotated,
         all_rows,
         hunk_header_rows,
         diff_idx_map,
@@ -1912,22 +1977,19 @@ fn render_side_rows(
         format!("{max_ln}").len() + 1
     };
 
-    // Count search matches in annotated lines before scroll position
+    // Count search matches in rendered side-by-side rows before scroll position
     let mut match_counter: usize = 0;
     if has_search {
-        let mut pre_row_count: usize = 0;
-        for al in &annotated.lines {
-            if pre_row_count >= scroll {
-                break;
-            }
-            if al.kind == AnnotatedLineKind::HunkHeader {
-                pre_row_count += 1;
+        for row in &all_rows[..scroll.min(all_rows.len())] {
+            if row.wrap_offset > 0 {
                 continue;
             }
-            if contains_case_insensitive_lower(&al.content, diff_query) {
+            if is_left_diff_match(&row.left, diff_query) {
                 match_counter += 1;
             }
-            pre_row_count += 1;
+            if is_right_diff_match(&row.right, diff_query) {
+                match_counter += 1;
+            }
         }
     }
 
@@ -1948,27 +2010,53 @@ fn render_side_rows(
     let mut any_right_overflow = false;
 
     for (vi, row) in visible_rows.iter().enumerate() {
-        let is_cursor_line = focused && scroll + vi == cursor;
+        let abs_line = scroll + vi;
+        let is_cursor_line = focused && abs_line == cursor;
         let left_dl = has_search && is_left_diff_match(&row.left, diff_query);
         let right_dl = has_search && is_right_diff_match(&row.right, diff_query);
 
-        let left_focused = left_dl && focus_match_idx == Some(match_counter);
-        if left_dl {
-            match_counter += 1;
-        }
-        let right_focused = if matches!(&row.right, SideCell::Context(_)) {
-            left_focused
+        let (left_focused, right_focused) = if row.wrap_offset == 0 {
+            let lf = left_dl && focus_match_idx == Some(match_counter);
+            if left_dl {
+                match_counter += 1;
+            }
+            let rf = if matches!(
+                &row.right,
+                SideCell::Context(_) | SideCell::ExpandedContext(_)
+            ) {
+                lf
+            } else {
+                right_dl && focus_match_idx == Some(match_counter)
+            };
+            if right_dl {
+                match_counter += 1;
+            }
+            (lf, rf)
         } else {
-            right_dl && focus_match_idx == Some(match_counter)
+            let (lf_idx, rf_idx) = match (left_dl, right_dl) {
+                (true, true) => (
+                    match_counter.saturating_sub(2),
+                    match_counter.saturating_sub(1),
+                ),
+                (true, false) => (match_counter.saturating_sub(1), match_counter),
+                (false, true) => (match_counter, match_counter.saturating_sub(1)),
+                (false, false) => (match_counter, match_counter),
+            };
+            let lf = left_dl && focus_match_idx == Some(lf_idx);
+            let rf = if matches!(
+                &row.right,
+                SideCell::Context(_) | SideCell::ExpandedContext(_)
+            ) {
+                lf
+            } else {
+                right_dl && focus_match_idx == Some(rf_idx)
+            };
+            (lf, rf)
         };
-        if right_dl {
-            match_counter += 1;
-        }
 
         let left_matches = has_search && side_cell_matches(&row.left, diff_query);
         let right_matches = has_search && side_cell_matches(&row.right, diff_query);
 
-        let panel_w = content_area.width.saturating_sub(1) / 2;
         let left_moved = row
             .left_diff_idx
             .is_some_and(|idx| moved_code.is_moved(file_index, idx));
@@ -1989,7 +2077,7 @@ fn render_side_rows(
             &row.left,
             syntax,
             syntax_context,
-            panel_w,
+            left_code_w as u16,
             left_moved,
             row.left_importance < LineImportance::Medium,
             row.left_reformat_significant,
@@ -2000,7 +2088,7 @@ fn render_side_rows(
             &row.right,
             syntax,
             syntax_context,
-            panel_w,
+            right_code_w as u16,
             right_moved,
             row.right_importance < LineImportance::Medium,
             row.right_reformat_significant,
@@ -2053,14 +2141,13 @@ fn render_side_rows(
             }
         }
         let anchor = selection_anchor;
-        let abs_line = scroll + vi;
         let is_selected = focused
             && anchor.is_some_and(|a| {
                 let (s, e) = (a.min(cursor), a.max(cursor));
                 abs_line >= s && abs_line <= e
             });
+        let sel_bg = bg_range_selection();
         if is_selected {
-            let sel_bg = bg_range_selection();
             left_line = selection_highlight_line(left_line, sel_bg);
             right_line = selection_highlight_line(right_line, sel_bg);
         } else if is_cursor_line {
@@ -2070,7 +2157,7 @@ fn render_side_rows(
         let mut left_item = ListItem::new(left_line);
         let mut right_item = ListItem::new(right_line);
         if is_selected {
-            // bg already applied at span level
+            left_item = left_item.style(Style::default().bg(sel_bg));
         } else if left_matches {
             let bg = if left_focused {
                 crate::ui::theme::search_match_focused_bg()
@@ -2092,7 +2179,7 @@ fn render_side_rows(
             left_item = left_item.style(Style::default().bg(bg));
         }
         if is_selected {
-            // bg already applied at span level
+            right_item = right_item.style(Style::default().bg(sel_bg));
         } else if right_matches {
             let bg = if right_focused {
                 crate::ui::theme::search_match_focused_bg()
@@ -2114,11 +2201,44 @@ fn render_side_rows(
             right_item = right_item.style(Style::default().bg(bg));
         }
 
-        // Build line number items
+        // Build line number and gutter items
+        let left_is_fold = matches!(&row.left, SideCell::Fold(_));
+        let right_is_fold = matches!(&row.right, SideCell::Fold(_));
+        let left_is_hunk = matches!(&row.left, SideCell::HunkHeader(_, _, _, _));
+        let right_is_hunk = matches!(&row.right, SideCell::HunkHeader(_, _, _, _));
+        let left_is_expanded = matches!(&row.left, SideCell::ExpandedContext(_));
+        let right_is_expanded = matches!(&row.right, SideCell::ExpandedContext(_));
+        let left_marker = if left_moved {
+            row.left_diff_idx.and_then(|di| {
+                moved_code.partner(file_index, di).map(|partner| {
+                    moved_row_marker(all_rows, abs_line, di, row.left_line_no, partner, false)
+                })
+            })
+        } else {
+            None
+        };
+        let right_marker = if right_moved {
+            row.right_diff_idx.and_then(|di| {
+                moved_code.partner(file_index, di).map(|partner| {
+                    moved_row_marker(all_rows, abs_line, di, row.right_line_no, partner, true)
+                })
+            })
+        } else {
+            None
+        };
+        let left_gutter =
+            side_cell_gutter_colors(&row.left, left_moved, row.left_importance, left_marker);
+        let right_gutter =
+            side_cell_gutter_colors(&row.right, right_moved, row.right_importance, right_marker);
+        let expanded_bg = crate::ui::theme::expanded_context_bg();
+        let expanded_ln_style = Style::default()
+            .fg(crate::ui::theme::expanded_context_ln())
+            .bg(expanded_bg);
+
         if ln_width > 0 {
-            let left_is_fold = matches!(&row.left, SideCell::Fold(_));
-            let right_is_fold = matches!(&row.right, SideCell::Fold(_));
-            let left_ln_text = if row.wrap_offset > 0 {
+            let left_ln_text = if left_is_hunk {
+                "─".repeat(ln_width)
+            } else if row.wrap_offset > 0 {
                 if left_has_wrap_cont {
                     format!("{:>w$} ", "↪", w = ln_width.saturating_sub(1))
                 } else {
@@ -2154,7 +2274,9 @@ fn render_side_rows(
                     None => " ".repeat(ln_width),
                 }
             };
-            let right_ln_text = if row.wrap_offset > 0 {
+            let right_ln_text = if right_is_hunk {
+                "─".repeat(ln_width)
+            } else if row.wrap_offset > 0 {
                 if right_has_wrap_cont {
                     format!("{:>w$} ", "↪", w = ln_width.saturating_sub(1))
                 } else {
@@ -2190,32 +2312,6 @@ fn render_side_rows(
                     None => " ".repeat(ln_width),
                 }
             };
-            let left_marker = if left_moved {
-                row.left_diff_idx.and_then(|di| {
-                    moved_code.partner(file_index, di).map(|partner| {
-                        moved_row_marker(visible_rows, vi, di, row.left_line_no, partner, false)
-                    })
-                })
-            } else {
-                None
-            };
-            let right_marker = if right_moved {
-                row.right_diff_idx.and_then(|di| {
-                    moved_code.partner(file_index, di).map(|partner| {
-                        moved_row_marker(visible_rows, vi, di, row.right_line_no, partner, true)
-                    })
-                })
-            } else {
-                None
-            };
-            let left_gutter =
-                side_cell_gutter_colors(&row.left, left_moved, row.left_importance, left_marker);
-            let right_gutter = side_cell_gutter_colors(
-                &row.right,
-                right_moved,
-                row.right_importance,
-                right_marker,
-            );
             let left_has_hidden_comment = hidden_comment_lines
                 .as_ref()
                 .is_some_and(|(old_set, _)| row.left_line_no.is_some_and(|l| old_set.contains(&l)));
@@ -2223,35 +2319,49 @@ fn render_side_rows(
                 hidden_comment_lines.as_ref().is_some_and(|(_, new_set)| {
                     row.right_line_no.is_some_and(|l| new_set.contains(&l))
                 });
-            let left_ln_style = if is_cursor_line {
+            let left_ln_style = if is_selected {
                 Style::default()
                     .fg(super::syntax::fg_ln_cursor())
-                    .bg(cursor_bg())
-            } else if left_gutter.is_some() {
-                Style::default()
-                    .fg(crate::ui::theme::white())
-                    .bg(left_gutter.unwrap().1)
+                    .bg(sel_bg)
+            } else if is_cursor_line {
+                let bg = left_gutter
+                    .map(|(_, bg, _)| brighten_color(bg))
+                    .unwrap_or(cursor_bg());
+                Style::default().fg(super::syntax::fg_ln_cursor()).bg(bg)
+            } else if left_is_hunk {
+                Style::default().fg(fg_hunk_sep()).bg(bg_hunk_header())
+            } else if let Some((_, bg, _)) = left_gutter {
+                Style::default().fg(crate::ui::theme::white()).bg(bg)
             } else if left_has_hidden_comment {
                 Style::default()
                     .fg(super::syntax::fg_hidden_comment())
                     .bg(super::syntax::bg_hidden_comment())
+            } else if left_is_expanded {
+                expanded_ln_style
             } else if left_is_fold {
                 Style::default().fg(super::syntax::fg_fold()).bg(bg_fold())
             } else {
                 ln_style
             };
-            let right_ln_style = if is_cursor_line {
+            let right_ln_style = if is_selected {
                 Style::default()
                     .fg(super::syntax::fg_ln_cursor())
-                    .bg(cursor_bg())
-            } else if right_gutter.is_some() {
-                Style::default()
-                    .fg(crate::ui::theme::white())
-                    .bg(right_gutter.unwrap().1)
+                    .bg(sel_bg)
+            } else if is_cursor_line {
+                let bg = right_gutter
+                    .map(|(_, bg, _)| brighten_color(bg))
+                    .unwrap_or(cursor_bg());
+                Style::default().fg(super::syntax::fg_ln_cursor()).bg(bg)
+            } else if right_is_hunk {
+                Style::default().fg(fg_hunk_sep()).bg(bg_hunk_header())
+            } else if let Some((_, bg, _)) = right_gutter {
+                Style::default().fg(crate::ui::theme::white()).bg(bg)
             } else if right_has_hidden_comment {
                 Style::default()
                     .fg(super::syntax::fg_hidden_comment())
                     .bg(super::syntax::bg_hidden_comment())
+            } else if right_is_expanded {
+                expanded_ln_style
             } else if right_is_fold {
                 Style::default().fg(super::syntax::fg_fold()).bg(bg_fold())
             } else {
@@ -2261,62 +2371,115 @@ fn render_side_rows(
                 ListItem::new(Line::from(Span::styled(left_ln_text, left_ln_style)));
             let mut right_ln_item =
                 ListItem::new(Line::from(Span::styled(right_ln_text, right_ln_style)));
-            if !is_cursor_line {
-                if left_has_hidden_comment && left_gutter.is_none() {
-                    left_ln_item =
-                        left_ln_item.style(Style::default().bg(super::syntax::bg_hidden_comment()));
-                } else if let Some((_, bg, _)) = left_gutter {
-                    left_ln_item = left_ln_item.style(Style::default().bg(bg));
-                }
-                if right_has_hidden_comment && right_gutter.is_none() {
-                    right_ln_item = right_ln_item
-                        .style(Style::default().bg(super::syntax::bg_hidden_comment()));
-                } else if let Some((_, bg, _)) = right_gutter {
-                    right_ln_item = right_ln_item.style(Style::default().bg(bg));
-                }
+            if let Some(bg) = left_ln_style.bg {
+                left_ln_item = left_ln_item.style(Style::default().bg(bg));
+            }
+            if let Some(bg) = right_ln_style.bg {
+                right_ln_item = right_ln_item.style(Style::default().bg(bg));
             }
             left_ln_items.push(left_ln_item);
             right_ln_items.push(right_ln_item);
-            // Gutter bar items
-            let left_gutter_item = match left_gutter {
-                Some((fg, bg, ch)) => {
-                    ListItem::new(Span::styled(ch, Style::default().fg(fg).bg(bg)))
-                }
-                None => ListItem::new(Span::raw(" ")),
-            };
-            let right_gutter_item = match right_gutter {
-                Some((fg, bg, ch)) => {
-                    ListItem::new(Span::styled(ch, Style::default().fg(fg).bg(bg)))
-                }
-                None => ListItem::new(Span::raw(" ")),
-            };
-            left_gutter_items.push(left_gutter_item);
-            left_gap_items.push(match left_gutter {
-                Some((fg, bg, _)) => {
-                    let sign =
-                        if row.wrap_offset == 0 && matches!(row.left, SideCell::Removed(_, _)) {
-                            "-"
-                        } else {
-                            " "
-                        };
-                    ListItem::new(Span::styled(sign, Style::default().fg(fg).bg(bg)))
-                }
-                None => ListItem::new(Span::raw(" ")),
-            });
-            right_gutter_items.push(right_gutter_item);
-            right_gap_items.push(match right_gutter {
-                Some((fg, bg, _)) => {
-                    let sign = if row.wrap_offset == 0 && matches!(row.right, SideCell::Added(_, _))
-                    {
-                        "+"
-                    } else {
-                        " "
-                    };
-                    ListItem::new(Span::styled(sign, Style::default().fg(fg).bg(bg)))
-                }
-                None => ListItem::new(Span::raw(" ")),
-            });
         }
+
+        let make_gutter_pair = |gutter: Option<(Color, Color, &'static str)>,
+                                sign_char: &'static str,
+                                is_hunk: bool,
+                                is_expanded: bool,
+                                is_fold: bool|
+         -> (ListItem<'static>, ListItem<'static>) {
+            if is_selected {
+                let (bar_ch, bar_fg, sign_ch) = match gutter {
+                    Some((fg, _, ch)) => (ch, fg, sign_char),
+                    None if is_hunk => ("─", fg_hunk_sep(), "─"),
+                    None => (" ", fg_hunk_sep(), " "),
+                };
+                (
+                    ListItem::new(Span::styled(bar_ch, Style::default().fg(bar_fg).bg(sel_bg))),
+                    ListItem::new(Span::styled(
+                        sign_ch,
+                        Style::default().fg(bar_fg).bg(sel_bg),
+                    )),
+                )
+            } else if is_cursor_line {
+                match gutter {
+                    Some((fg, bg, ch)) => {
+                        let bg = brighten_color(bg);
+                        (
+                            ListItem::new(Span::styled(ch, Style::default().fg(fg).bg(bg))),
+                            ListItem::new(Span::styled(sign_char, Style::default().fg(fg).bg(bg))),
+                        )
+                    }
+                    None if is_hunk => {
+                        let style = Style::default().fg(fg_hunk_sep()).bg(cursor_bg());
+                        (
+                            ListItem::new(Span::styled("─", style)),
+                            ListItem::new(Span::styled("─", style)),
+                        )
+                    }
+                    None => {
+                        let style = Style::default().bg(cursor_bg());
+                        (
+                            ListItem::new(Span::styled(" ", style)),
+                            ListItem::new(Span::styled(" ", style)),
+                        )
+                    }
+                }
+            } else if let Some((fg, bg, ch)) = gutter {
+                (
+                    ListItem::new(Span::styled(ch, Style::default().fg(fg).bg(bg))),
+                    ListItem::new(Span::styled(sign_char, Style::default().fg(fg).bg(bg))),
+                )
+            } else if is_hunk {
+                let style = Style::default().fg(fg_hunk_sep()).bg(bg_hunk_header());
+                (
+                    ListItem::new(Span::styled("─", style)),
+                    ListItem::new(Span::styled("─", style)),
+                )
+            } else if is_expanded {
+                let style = Style::default().bg(expanded_bg);
+                (
+                    ListItem::new(Span::styled(" ", style)),
+                    ListItem::new(Span::styled(" ", style)),
+                )
+            } else if is_fold {
+                let style = Style::default().bg(bg_fold());
+                (
+                    ListItem::new(Span::styled(" ", style)),
+                    ListItem::new(Span::styled(" ", style)),
+                )
+            } else {
+                (ListItem::new(Span::raw(" ")), ListItem::new(Span::raw(" ")))
+            }
+        };
+
+        let left_sign = if row.wrap_offset == 0 && matches!(row.left, SideCell::Removed(_, _)) {
+            "-"
+        } else {
+            " "
+        };
+        let right_sign = if row.wrap_offset == 0 && matches!(row.right, SideCell::Added(_, _)) {
+            "+"
+        } else {
+            " "
+        };
+        let (lg, lgap) = make_gutter_pair(
+            left_gutter,
+            left_sign,
+            left_is_hunk,
+            left_is_expanded,
+            left_is_fold,
+        );
+        let (rg, rgap) = make_gutter_pair(
+            right_gutter,
+            right_sign,
+            right_is_hunk,
+            right_is_expanded,
+            right_is_fold,
+        );
+        left_gutter_items.push(lg);
+        left_gap_items.push(lgap);
+        right_gutter_items.push(rg);
+        right_gap_items.push(rgap);
 
         left_items.push(left_item);
         right_items.push(right_item);
@@ -2413,28 +2576,13 @@ fn render_side_rows(
             ),
         ]);
         let sticky_style = Style::default().bg(sticky_bg);
-        // Overlay on left panel top row
-        let left_sticky = ratatui::layout::Rect {
-            x: cols[0].x,
-            y: cols[0].y,
-            width: cols[0].width,
+        let sticky_area = ratatui::layout::Rect {
+            x: content_area.x,
+            y: content_area.y,
+            width: content_area.width,
             height: 1,
         };
-        frame.render_widget(
-            Paragraph::new(sticky_line.clone()).style(sticky_style),
-            left_sticky,
-        );
-        // Overlay on right panel top row
-        let right_sticky = ratatui::layout::Rect {
-            x: cols[2].x,
-            y: cols[2].y,
-            width: cols[2].width,
-            height: 1,
-        };
-        frame.render_widget(
-            Paragraph::new(sticky_line).style(sticky_style),
-            right_sticky,
-        );
+        frame.render_widget(Paragraph::new(sticky_line).style(sticky_style), sticky_area);
     }
     any_right_overflow
 }
@@ -2638,6 +2786,7 @@ pub(super) fn draw_side_by_side(frame: &mut Frame, app: &App, area: ratatui::lay
     .render(frame, area)
     .content;
 
+    let comment_wrap_width = side_code_column_width(area.width, file.max_line());
     let code_wrap_width = side_code_wrap_width(area.width, file.max_line(), app.diff_wrap_lines());
     let cached_layout =
         cached_side_layout(&annotated, &hunk_breadcrumbs, area.width, code_wrap_width);
@@ -2657,6 +2806,7 @@ pub(super) fn draw_side_by_side(frame: &mut Frame, app: &App, area: ratatui::lay
                 usize::MAX,
                 app,
                 &hunk_breadcrumbs,
+                comment_wrap_width,
                 code_wrap_width,
             );
             let rows = Arc::new(rows);
@@ -2683,7 +2833,6 @@ pub(super) fn draw_side_by_side(frame: &mut Frame, app: &App, area: ratatui::lay
             file_index,
             syntax,
             syntax_context: app,
-            annotated: &annotated,
             all_rows: &all_rows,
             hunk_header_rows: &hunk_header_rows,
             diff_idx_map: &diff_idx_map,
@@ -2865,8 +3014,8 @@ mod tests {
     fn expanded_context_row_is_visible_on_both_sides_with_matching_line_numbers() {
         let row = expanded_context_row("hidden line", 703, 707);
 
-        assert!(matches!(row.left, SideCell::Context(ref line) if line == "hidden line"));
-        assert!(matches!(row.right, SideCell::Context(ref line) if line == "hidden line"));
+        assert!(matches!(row.left, SideCell::ExpandedContext(ref line) if line == "hidden line"));
+        assert!(matches!(row.right, SideCell::ExpandedContext(ref line) if line == "hidden line"));
         assert_eq!(row.left_line_no, Some(703));
         assert_eq!(row.right_line_no, Some(707));
     }
@@ -2876,10 +3025,10 @@ mod tests {
         let row = expanded_context_row("\t\treturn nil, err", 12, 12);
 
         assert!(
-            matches!(row.left, SideCell::Context(ref line) if line == "        return nil, err")
+            matches!(row.left, SideCell::ExpandedContext(ref line) if line == "        return nil, err")
         );
         assert!(
-            matches!(row.right, SideCell::Context(ref line) if line == "        return nil, err")
+            matches!(row.right, SideCell::ExpandedContext(ref line) if line == "        return nil, err")
         );
     }
 
@@ -3085,6 +3234,7 @@ mod tests {
             density_fold_expanded: app.density_fold_expanded(),
             indent_fold_expanded: app.indent_fold_expanded(),
             moved_code: app.moved_code(),
+            comment_wrap_width: 80,
             code_wrap_width: None,
         };
         let (_, _, maps) =
@@ -3113,9 +3263,13 @@ mod tests {
     #[test]
     fn side_comment_row_count_matches_rendered_rows() {
         let thread = make_thread("this is a very long line that should diverge from wrap counting");
-        let rendered = comment_side_rows(&thread, 0, None).len();
-        let counted = side_comment_row_count(&thread, 0);
+        let rendered = comment_side_rows(&thread, 0, None, 24).len();
+        let counted = side_comment_row_count(&thread, 0, 24);
         assert_eq!(counted, rendered);
+        assert!(
+            rendered > 4,
+            "long comment should wrap into multiple rows at width 24"
+        );
     }
 
     #[test]
@@ -3123,11 +3277,11 @@ mod tests {
         let mut thread = make_thread("body");
         thread.comments[0].reactions.insert("+1".to_string(), 1);
 
-        let rows = comment_side_rows(&thread, 0, None);
+        let rows = comment_side_rows(&thread, 0, None, 40);
         let rendered = rows
             .iter()
             .filter_map(|row| match &row.right {
-                SideCell::CommentLine(line) => Some(
+                SideCell::CommentLine(line, _) => Some(
                     line.spans
                         .iter()
                         .map(|span| span.content.as_ref())
@@ -3185,9 +3339,9 @@ mod tests {
             is_outdated: false,
         };
 
-        let targets = comment_side_reaction_targets(&thread);
+        let targets = comment_side_reaction_targets(&thread, 0, None, 40);
 
-        assert_eq!(targets.len(), comment_side_rows(&thread, 0, None).len());
+        assert_eq!(targets.len(), comment_side_rows(&thread, 0, None, 40).len());
         assert_eq!(
             targets[0],
             Some(crate::types::ReactionTarget::ReviewComment(1))
@@ -3262,9 +3416,9 @@ mod tests {
             is_outdated: false,
         };
 
-        let targets = comment_side_reply_targets(&thread);
+        let targets = comment_side_reply_targets(&thread, 0, None, 40);
 
-        assert_eq!(targets.len(), comment_side_rows(&thread, 0, None).len());
+        assert_eq!(targets.len(), comment_side_rows(&thread, 0, None, 40).len());
         assert_eq!(targets[0], CommentTarget::Reply { comment_id: 1 });
         assert_eq!(targets[1], CommentTarget::Reply { comment_id: 1 });
         assert_eq!(targets[2], CommentTarget::Reply { comment_id: 1 });
@@ -3277,9 +3431,13 @@ mod tests {
     #[test]
     fn side_pending_row_count_matches_rendered_rows() {
         let pending = make_pending("pending comment body that is intentionally very long");
-        let rendered = pending_comment_side_rows(&pending, 0, None).len();
-        let counted = side_pending_row_count(&pending, 0);
+        let rendered = pending_comment_side_rows(&pending, 0, None, 24).len();
+        let counted = side_pending_row_count(&pending, 0, 24);
         assert_eq!(counted, rendered);
+        assert!(
+            rendered > 4,
+            "long pending comment should wrap into multiple rows at width 24"
+        );
     }
 
     #[test]
@@ -3321,7 +3479,7 @@ mod tests {
     fn side_comment_rows_preserve_callout_border_and_label_colors() {
         let important_fg = ratatui::style::Color::Rgb(130, 80, 223);
         let thread = make_thread("> [!IMPORTANT]\n> Review carefully");
-        let rows = comment_side_rows(&thread, 0, None);
+        let rows = comment_side_rows(&thread, 0, None, 60);
         let app = crate::app::App::new_test(crate::local::LocalRepo {
             root: std::path::PathBuf::from("/tmp/repo"),
             owner: "owner".to_string(),
@@ -3355,7 +3513,7 @@ mod tests {
             body: "check".into(),
         };
         let row_text = |rows: &[SideBySideRow]| match &rows[1].right {
-            SideCell::CommentLine(line) => line
+            SideCell::CommentLine(line, _) => line
                 .spans
                 .iter()
                 .map(|s| s.content.as_ref())
@@ -3363,11 +3521,11 @@ mod tests {
             _ => panic!("expected comment line"),
         };
 
-        let unicode_rows = pending_comment_side_rows(&pending, 0, None);
+        let unicode_rows = pending_comment_side_rows(&pending, 0, None, 60);
         assert_eq!(row_text(&unicode_rows), "│ ✏ You (pending)");
 
         let nerd_rows = crate::ui::icons::with_mode(crate::ui::icons::IconMode::Nerd, || {
-            pending_comment_side_rows(&pending, 0, None)
+            pending_comment_side_rows(&pending, 0, None, 60)
         });
         assert_eq!(row_text(&nerd_rows), "│ \u{ea73} You (pending)");
     }
@@ -3409,6 +3567,7 @@ mod tests {
             density_fold_expanded: app.density_fold_expanded(),
             indent_fold_expanded: app.indent_fold_expanded(),
             moved_code: app.moved_code(),
+            comment_wrap_width: 80,
             code_wrap_width: None,
         };
         let (rows, _, _) =
@@ -3464,6 +3623,7 @@ mod tests {
             density_fold_expanded: app.density_fold_expanded(),
             indent_fold_expanded: app.indent_fold_expanded(),
             moved_code: app.moved_code(),
+            comment_wrap_width: 80,
             code_wrap_width: Some(10),
         };
         let (rows, total, maps) =
@@ -3478,5 +3638,311 @@ mod tests {
         assert_eq!(rows[3].wrap_offset, 2);
         assert_eq!(maps.comments[1], maps.comments[2]);
         assert_eq!(maps.comments[1], maps.comments[3]);
+    }
+
+    #[test]
+    fn side_by_side_hunk_header_fits_code_column_and_connects_line_numbers() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        let patch = "\
+@@ -1,2 +1,2 @@ fn first_fn()
+-a
++b
+@@ -40,2 +40,2 @@ fn second_fn_with_long_name()
+-old_val
++new_val";
+        app.set_diff_files_for_test(vec![DiffFile::from_patch("src/lib.rs", patch, "modified")]);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+        terminal
+            .draw(|frame| draw_side_by_side(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let hunk2_y = (0..12)
+            .find(|&y| {
+                (0..100)
+                    .map(|x| buf.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+                    .contains("second_fn")
+            })
+            .expect("second hunk header should render");
+        let left_half: String = (1..50)
+            .map(|x| buf.cell((x, hunk2_y)).unwrap().symbol())
+            .collect();
+        assert!(
+            left_half.contains("⋯ 38 lines ──"),
+            "left hunk header gap label should not be clipped by line-number column width: {left_half:?}"
+        );
+        // Gutter + line number columns on hunk header row should carry bg_hunk_header.
+        assert_eq!(
+            buf.cell((1, hunk2_y)).unwrap().bg,
+            super::super::syntax::bg_hunk_header()
+        );
+        assert_eq!(
+            buf.cell((3, hunk2_y)).unwrap().bg,
+            super::super::syntax::bg_hunk_header()
+        );
+        SIDE_LAYOUT_CACHE.with(|cache| *cache.borrow_mut() = None);
+    }
+
+    #[test]
+    fn side_by_side_range_selection_and_cursor_fill_full_row_and_line_numbers() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.set_review_screen_for_test(DiffFocus::DiffContent);
+        app.set_diff_files_for_test(vec![DiffFile::from_patch(
+            "src/lib.rs",
+            "@@ -1,3 +1,3 @@\n short\n \n-old\n+new",
+            "modified",
+        )]);
+        app.set_diff_cursor_for_test(1);
+        let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
+        terminal
+            .draw(|frame| draw_side_by_side(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        // Row 1 ("short") is at y=3: gutter cols on context cursor row must carry cursor_bg.
+        assert_eq!(buf.cell((1, 3)).unwrap().bg, cursor_bg());
+        assert_eq!(buf.cell((2, 3)).unwrap().bg, cursor_bg());
+
+        // Start visual range selection across rows 1..=2 (short + blank).
+        app.handle_key_for_test(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char(' '),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        app.set_diff_cursor_for_test(2);
+        terminal
+            .draw(|frame| draw_side_by_side(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        // Both sides' line numbers, gutters, and trailing empty space must have selection bg.
+        assert_eq!(buf.cell((1, 3)).unwrap().bg, bg_range_selection());
+        assert_eq!(buf.cell((3, 3)).unwrap().bg, bg_range_selection());
+        assert_eq!(buf.cell((48, 3)).unwrap().bg, bg_range_selection());
+        assert_eq!(buf.cell((48, 4)).unwrap().bg, bg_range_selection());
+        assert_eq!(buf.cell((98, 4)).unwrap().bg, bg_range_selection());
+        SIDE_LAYOUT_CACHE.with(|cache| *cache.borrow_mut() = None);
+    }
+
+    #[test]
+    fn side_by_side_expanded_context_renders_with_expanded_surface_colors() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.set_diff_files_for_test(vec![DiffFile::from_patch(
+            "src/lib.rs",
+            "@@ -1,1 +1,1 @@\n head\n@@ -5,1 +5,1 @@\n tail",
+            "modified",
+        )]);
+        app.set_expanded_range_for_test(0, 1, vec!["let expanded_marker = 1;".to_string()]);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 10)).unwrap();
+        terminal
+            .draw(|frame| draw_side_by_side(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let exp_y = (0..10)
+            .find(|&y| {
+                (0..100)
+                    .map(|x| buf.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+                    .contains("expanded_marker")
+            })
+            .expect("expanded context row should render");
+        assert_eq!(
+            buf.cell((48, exp_y)).unwrap().bg,
+            crate::ui::theme::expanded_context_bg()
+        );
+        assert_eq!(
+            buf.cell((3, exp_y)).unwrap().fg,
+            crate::ui::theme::expanded_context_ln()
+        );
+        SIDE_LAYOUT_CACHE.with(|cache| *cache.borrow_mut() = None);
+    }
+
+    #[test]
+    fn side_by_side_sticky_header_renders_once_across_panel() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        let patch = "@@ -1,6 +1,6 @@ fn unique_scope_title()\n-a1\n+b1\n c2\n c3\n c4\n c5\n c6";
+        app.set_diff_files_for_test(vec![DiffFile::from_patch("src/lib.rs", patch, "modified")]);
+        app.set_diff_scroll_for_test(1);
+        app.set_diff_cursor_for_test(2);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 7)).unwrap();
+        terminal
+            .draw(|frame| draw_side_by_side(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let top_row: String = (1..99)
+            .map(|x| buf.cell((x, 2)).unwrap().symbol())
+            .collect();
+        assert_eq!(
+            top_row.matches("unique_scope_title()").count(),
+            1,
+            "sticky header should appear once across the panel, got: {top_row:?}"
+        );
+        SIDE_LAYOUT_CACHE.with(|cache| *cache.borrow_mut() = None);
+    }
+
+    #[test]
+    fn side_by_side_moved_marker_stays_continuous_when_scrolled_mid_block() {
+        let make_row = |diff_idx: usize, line_no: u64| SideBySideRow {
+            left: SideCell::Removed("moved".into(), None),
+            right: SideCell::Empty,
+            left_line_no: Some(line_no),
+            right_line_no: None,
+            left_diff_idx: Some(diff_idx),
+            right_diff_idx: None,
+            left_importance: LineImportance::High,
+            right_importance: LineImportance::High,
+            left_reformat_significant: false,
+            right_reformat_significant: false,
+            wrap_offset: 0,
+        };
+        let all_rows = vec![make_row(10, 100), make_row(11, 101), make_row(12, 102)];
+        let partner = crate::moved::MovedPair {
+            partner_file_index: 1,
+            partner_diff_idx: 21,
+            partner_line: 201,
+        };
+        assert_eq!(
+            moved_row_marker(&all_rows, 1, 11, Some(101), &partner, false),
+            "│"
+        );
+    }
+
+    #[test]
+    fn side_comment_markdown_code_block_targets_match_rendered_rows_and_wrap() {
+        let thread = make_thread(
+            "```rust\nlet x = 1;\n```\nthis is a long trailing comment sentence that should wrap inside a narrow side-by-side pane",
+        );
+        let wrap_width = 30;
+        let rendered = comment_side_rows(&thread, 0, None, wrap_width);
+        let reply_targets = comment_side_reply_targets(&thread, 0, None, wrap_width);
+        let reaction_targets = comment_side_reaction_targets(&thread, 0, None, wrap_width);
+        assert_eq!(
+            reply_targets.len(),
+            rendered.len(),
+            "reply target count must match rendered markdown rows"
+        );
+        assert_eq!(
+            reaction_targets.len(),
+            rendered.len(),
+            "reaction target count must match rendered markdown rows"
+        );
+        assert_eq!(
+            side_cell_bg(&rendered[0].right, false),
+            Some(bg_comment_card())
+        );
+        assert_eq!(side_cell_bg(&rendered[0].left, false), None);
+        // Header bar should use fg_comment_bar, not bold header yellow.
+        let SideCell::CommentLine(header_line, _) = &rendered[1].right else {
+            panic!("expected comment header line");
+        };
+        assert_eq!(header_line.spans[0].style.fg, Some(fg_comment_bar()));
+        assert_eq!(
+            header_line.spans[2].style.fg,
+            Some(crate::ui::theme::dark_gray())
+        );
+        // Body rows must wrap to stay within wrap_width.
+        for row in &rendered[2..rendered.len() - 1] {
+            if let SideCell::CommentLine(line, _) = &row.right {
+                let w = super::super::helpers::line_display_width(line);
+                assert!(
+                    w <= wrap_width,
+                    "comment row exceeded wrap width {wrap_width}: {w}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn side_by_side_search_focus_stays_aligned_after_scrolling_past_paired_rows() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        // Paired rows combine Removed+Added (2 annotated lines -> 1 side-by-side row).
+        let patch = "\
+@@ -1,6 +1,6 @@
+-needle_one
++needle_two
+-needle_three
++needle_four
+ ctx1
+ ctx2
+ ctx3
+-needle_target
++other_line";
+        app.set_diff_files_for_test(vec![DiffFile::from_patch("src/lib.rs", patch, "modified")]);
+        // Search for "needle" and focus match index 4 ("needle_target" on row 6).
+        // Matches: row1 left (0), row1 right (1), row2 left (2), row2 right (3), row6 left (4).
+        app.set_review_screen_for_test(DiffFocus::DiffContent);
+        app.handle_key_for_test(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('/'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        for ch in "needle".chars() {
+            app.handle_key_for_test(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char(ch),
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        app.handle_key_for_test(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        for _ in 0..4 {
+            app.handle_key_for_test(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('n'),
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        // Scroll past the paired rows so scroll = 3.
+        app.set_diff_scroll_for_test(3);
+        let mut terminal = Terminal::new(TestBackend::new(100, 8)).unwrap();
+        terminal
+            .draw(|frame| draw_side_by_side(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let target_y = (0..8)
+            .find(|&y| {
+                (0..100)
+                    .map(|x| buf.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+                    .contains("needle_target")
+            })
+            .expect("needle_target row should be visible");
+        let has_focused_inline_bg = (0..50).any(|x| {
+            buf.cell((x, target_y)).unwrap().bg == crate::ui::theme::search_inline_focused_bg()
+        });
+        assert!(
+            has_focused_inline_bg,
+            "needle_target should receive focused search highlight after scrolling past paired rows"
+        );
+        SIDE_LAYOUT_CACHE.with(|cache| *cache.borrow_mut() = None);
     }
 }

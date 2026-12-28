@@ -313,8 +313,8 @@ const DARK_PALETTE: Palette = Palette {
     bg_moved_added: Color::Rgb(26, 36, 58),
     bg_moved_removed: Color::Rgb(44, 30, 56),
     bg_changed_since_refresh: Color::Rgb(26, 40, 32),
-    bg_gutter_moved_added: Color::Rgb(48, 82, 148),
-    bg_gutter_moved_removed: Color::Rgb(112, 62, 132),
+    bg_gutter_moved_added: Color::Rgb(32, 52, 92),
+    bg_gutter_moved_removed: Color::Rgb(68, 38, 86),
     fg_line_length_marker: Color::Rgb(96, 96, 120),
     fg_gutter_added_critical: Color::Rgb(158, 224, 136),
     fg_gutter_removed_critical: Color::Rgb(255, 130, 138),
@@ -1063,5 +1063,38 @@ mod tests {
     fn magenta_tokens_use_bright_violet_for_clear_separation_from_gray() {
         assert_eq!(DARK_PALETTE.magenta, Color::Rgb(192, 132, 252));
         assert_eq!(LIGHT_PALETTE.magenta, Color::Rgb(137, 54, 196));
+    }
+
+    #[test]
+    fn dark_moved_gutter_symbols_maintain_readable_contrast() {
+        fn rel_luma(c: Color) -> f64 {
+            let Color::Rgb(r, g, b) = c else {
+                panic!("expected rgb");
+            };
+            let chan = |v: u8| {
+                let s = f64::from(v) / 255.0;
+                if s <= 0.03928 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b)
+        }
+        fn contrast(a: Color, b: Color) -> f64 {
+            let (la, lb) = (rel_luma(a), rel_luma(b));
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        }
+
+        let added_ratio = contrast(DARK_PALETTE.blue, DARK_PALETTE.bg_gutter_moved_added);
+        let removed_ratio = contrast(DARK_PALETTE.magenta, DARK_PALETTE.bg_gutter_moved_removed);
+        assert!(
+            added_ratio >= 4.0,
+            "dark moved-added gutter contrast too low: {added_ratio:.2}"
+        );
+        assert!(
+            removed_ratio >= 4.0,
+            "dark moved-removed gutter contrast too low: {removed_ratio:.2}"
+        );
     }
 }

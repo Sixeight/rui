@@ -127,7 +127,8 @@ mod state_view;
 #[allow(unused_imports)]
 pub(crate) use crate::markdown::syntax::{default_theme, find_syntax, resolve_theme, syntax_set};
 pub(crate) use crate::types::{
-    expanded_context_range, expanded_context_window, tail_context_window,
+    ContextExpandDirection, ContextExpandTarget, EXPANDED_CONTEXT_STEP, below_context_window,
+    expanded_context_range, expanded_context_window,
 };
 #[allow(unused_imports)]
 pub(crate) use app_support::{
@@ -1215,7 +1216,7 @@ pub struct App {
     config: Config,
     description_summary: Option<description_summary::DescriptionSummary>,
     ci_annotation_map: CiAnnotationMap,
-    expanded_ranges: std::collections::HashMap<(usize, usize), Vec<String>>,
+    expanded_ranges: std::collections::HashMap<(usize, ContextExpandTarget), Vec<String>>,
     review_summary_open: bool,
     review_summary_selected: usize,
     review_summary_scroll: Cell<usize>,
@@ -1260,6 +1261,10 @@ pub struct App {
     show_whitespace: bool,
     diff_wrap_lines: bool,
     adaptive_context: bool,
+    /// Expanded adaptive-fold runs keyed by (file_index, annotated line start).
+    adaptive_fold_expanded: HashSet<(usize, usize)>,
+    /// Maps cursor_idx → (file_index, run_start) for adaptive fold placeholders and expanded runs.
+    adaptive_fold_cursor_map: RefCell<Arc<HashMap<usize, (usize, usize)>>>,
     density_mode: DensityMode,
     /// Expanded density-fold runs keyed by (file_index, annotated line start).
     density_fold_expanded: HashSet<(usize, usize)>,
@@ -1277,9 +1282,11 @@ pub struct App {
     /// Maps cursor_idx → hunk_index for hunk headers.
     /// Updated during rendering so expand/collapse context can find the correct hunk.
     hunk_header_cursor_map: RefCell<Arc<HashMap<usize, usize>>>,
-    /// Maps cursor_idx → hunk_index for expanded context rows shown before a hunk header.
-    /// Updated during rendering so repeated `zo` works while the cursor stays in expanded rows.
-    expanded_context_cursor_map: RefCell<Arc<HashMap<usize, usize>>>,
+    /// Maps cursor_idx → targeted hunk and direction (above/below) for `zx` / `zX`.
+    context_expand_cursor_map: RefCell<Arc<HashMap<usize, ContextExpandTarget>>>,
+    /// Maps cursor_idx → expanded context target for rendered expanded rows.
+    /// Updated during rendering so repeated `zx` / `zX` targets the same expanded region.
+    expanded_context_cursor_map: RefCell<Arc<HashMap<usize, ContextExpandTarget>>>,
     /// Maps cursor_idx → CommentTarget, built during rendering.
     cursor_comment_targets: RefCell<Arc<Vec<CommentTarget>>>,
     /// Maps cursor_idx → LEFT-side CommentTarget in side-by-side mode.

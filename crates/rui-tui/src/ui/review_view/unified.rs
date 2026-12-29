@@ -35,7 +35,10 @@ use crate::types::{
     CommentTarget, CommentThread, DensityMode, DiffFile, DiffFocus, DiffLine, PendingReviewComment,
     format_datetime,
 };
-use crate::types::{expanded_context_range, expanded_context_window, tail_context_window};
+use crate::types::{
+    ContextExpandDirection, ContextExpandTarget, below_context_window, expanded_context_range,
+    expanded_context_window,
+};
 
 use super::diff_cursor_maps::{DiffCursorMaps, FoldPreviewTarget, MovedJumpTarget};
 use super::helpers::{
@@ -234,38 +237,120 @@ fn should_update_sticky_header(header_row: usize, viewport_start: usize) -> bool
     header_row < viewport_start
 }
 
-fn adaptive_hidden_runs_for_rendering(
-    annotated: &crate::pipeline::types::AnnotatedDiff,
-    expanded: &HashMap<(usize, usize), Vec<String>>,
+pub(super) fn remaining_hidden_gap(
+    hunks: &[crate::types::DiffHunk],
+    expanded: &HashMap<(usize, ContextExpandTarget), Vec<String>>,
     file_index: usize,
-) -> HashMap<usize, usize> {
-    let mut runs = HashMap::new();
+    hunk_idx: usize,
+) -> Option<usize> {
+    let full = expanded_context_range(hunks, hunk_idx)?;
+    let above_len = expanded
+        .get(&(file_index, ContextExpandTarget::above(hunk_idx)))
+        .map_or(0, Vec::len);
+    let below_prev_len = if hunk_idx > 0 {
+        expanded
+            .get(&(file_index, ContextExpandTarget::below(hunk_idx - 1)))
+            .map_or(0, Vec::len)
+    } else {
+        0
+    };
+    let remaining = full.count.saturating_sub(above_len + below_prev_len);
+    (remaining > 0).then_some(remaining)
+}
+
+pub(super) fn record_hunk_body_expand_targets(
+    map: &mut HashMap<usize, ContextExpandTarget>,
+    hunk_idx: usize,
+    body_start: usize,
+    body_end: usize,
+    first_code_row: Option<usize>,
+    last_code_row: Option<usize>,
+) {
+    if body_start >= body_end {
+        return;
+    }
+    let code_start = first_code_row.unwrap_or(body_start);
+    let code_end = last_code_row.unwrap_or(body_end - 1);
+    for row in body_start..body_end {
+        let direction = if row > code_end
+            || (row > code_start && code_end.saturating_sub(row) < row - code_start)
+        {
+            ContextExpandDirection::Below
+        } else {
+            ContextExpandDirection::Above
+        };
+        map.insert(
+            row,
+            ContextExpandTarget {
+                hunk_idx,
+                direction,
+            },
+        );
+    }
+}
+
+pub(super) fn adaptive_hidden_runs_for_rendering(
+    annotated: &crate::pipeline::types::AnnotatedDiff,
+    expanded: &HashMap<(usize, ContextExpandTarget), Vec<String>>,
+    adaptive_fold_expanded: &HashSet<(usize, usize)>,
+    file_index: usize,
+) -> (HashMap<usize, usize>, HashMap<usize, usize>) {
+    let mut hidden_runs = HashMap::new();
+    let mut expanded_line_to_start = HashMap::new();
     let mut line_idx = 0;
-    let mut hunk_idx = 0;
+    let mut current_hunk: Option<usize> = None;
+    let mut saw_non_header_in_hunk = false;
 
     while line_idx < annotated.lines.len() {
         let line = &annotated.lines[line_idx];
         if line.kind == AnnotatedLineKind::HunkHeader {
-            hunk_idx += 1;
+            current_hunk = Some(current_hunk.map_or(0, |h| h + 1));
+            saw_non_header_in_hunk = false;
             line_idx += 1;
             continue;
         }
 
         if line.is_adaptive_hidden {
             let start = line_idx;
+            let is_leading = !saw_non_header_in_hunk;
             while line_idx < annotated.lines.len() && annotated.lines[line_idx].is_adaptive_hidden {
                 line_idx += 1;
             }
-            if !expanded.contains_key(&(file_index, hunk_idx)) {
-                runs.insert(start, line_idx - start);
+            let end = line_idx;
+            saw_non_header_in_hunk = true;
+            let is_trailing = end == annotated.lines.len()
+                || annotated.lines[end].kind == AnnotatedLineKind::HunkHeader;
+
+            if adaptive_fold_expanded.contains(&(file_index, start)) {
+                for idx in start..end {
+                    expanded_line_to_start.insert(idx, start);
+                }
+                continue;
+            }
+
+            let revealed_by_context = current_hunk.is_some_and(|hunk_idx| {
+                (is_leading
+                    && expanded.contains_key(&(file_index, ContextExpandTarget::above(hunk_idx))))
+                    || (is_trailing
+                        && (expanded
+                            .contains_key(&(file_index, ContextExpandTarget::below(hunk_idx)))
+                            || expanded.contains_key(&(
+                                file_index,
+                                ContextExpandTarget::above(hunk_idx + 1),
+                            ))))
+            });
+
+            if !revealed_by_context {
+                hidden_runs.insert(start, end - start);
             }
             continue;
         }
 
+        saw_non_header_in_hunk = true;
         line_idx += 1;
     }
 
-    runs
+    (hidden_runs, expanded_line_to_start)
 }
 
 #[cfg(test)]
@@ -280,7 +365,7 @@ pub(super) fn count_annotated_unified_items(
     wrap_width: usize,
     file_index: usize,
     indent_fold_expanded: &std::collections::HashSet<(usize, usize)>,
-    expanded: &HashMap<(usize, usize), Vec<String>>,
+    expanded: &HashMap<(usize, ContextExpandTarget), Vec<String>>,
     density_mode: DensityMode,
     density_fold_expanded: &std::collections::HashSet<(usize, usize)>,
     cluster_count: usize,
@@ -322,7 +407,12 @@ pub(super) fn count_annotated_unified_items(
     total += annotated.substitutions.len();
 
     // Adaptive hidden: count hidden runs → each run becomes 1 placeholder instead of N lines
-    for &run_len in adaptive_hidden_runs_for_rendering(annotated, expanded, file_index).values() {
+    let empty_adaptive = HashSet::new();
+    for &run_len in
+        adaptive_hidden_runs_for_rendering(annotated, expanded, &empty_adaptive, file_index)
+            .0
+            .values()
+    {
         total -= run_len;
         total += 1; // placeholder
     }
@@ -645,6 +735,7 @@ enum UnifiedRow {
         offset: usize,
     },
     AdaptiveFold {
+        line_idx: usize,
         hidden_count: usize,
     },
     DensityFold {
@@ -659,7 +750,7 @@ enum UnifiedRow {
         summary: String,
     },
     ExpandedContext {
-        hunk_idx: usize,
+        target: ContextExpandTarget,
         line_offset: usize,
         old_line: usize,
         new_line: usize,
@@ -726,19 +817,28 @@ thread_local! {
 
 fn unified_folds_fingerprint(
     file_index: usize,
-    expanded_ranges: &HashMap<(usize, usize), Vec<String>>,
+    expanded_ranges: &HashMap<(usize, ContextExpandTarget), Vec<String>>,
+    adaptive_fold_expanded: &HashSet<(usize, usize)>,
     indent_fold_expanded: &HashSet<(usize, usize)>,
     density_fold_expanded: &HashSet<(usize, usize)>,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
 
-    let mut exp: Vec<(usize, usize)> = expanded_ranges
+    let mut exp: Vec<(ContextExpandTarget, usize)> = expanded_ranges
         .iter()
         .filter(|((fi, _), _)| *fi == file_index)
-        .map(|((_, hunk_idx), lines)| (*hunk_idx, lines.len()))
+        .map(|((_, target), lines)| (*target, lines.len()))
         .collect();
     exp.sort_unstable();
     exp.hash(&mut hasher);
+
+    let mut adaptive: Vec<usize> = adaptive_fold_expanded
+        .iter()
+        .filter(|(fi, _)| *fi == file_index)
+        .map(|(_, start)| *start)
+        .collect();
+    adaptive.sort_unstable();
+    adaptive.hash(&mut hasher);
 
     let mut indent: Vec<usize> = indent_fold_expanded
         .iter()
@@ -830,8 +930,10 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
     let mut fold_cursor_map: HashMap<usize, (usize, usize)> = HashMap::new();
     let mut fold_preview_cursor_map: HashMap<usize, FoldPreviewTarget> = HashMap::new();
     let mut density_fold_cursor_map: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut adaptive_fold_cursor_map: HashMap<usize, (usize, usize)> = HashMap::new();
     let mut hunk_header_cursor_map: HashMap<usize, usize> = HashMap::new();
-    let mut expanded_context_cursor_map: HashMap<usize, usize> = HashMap::new();
+    let mut context_expand_cursor_map: HashMap<usize, ContextExpandTarget> = HashMap::new();
+    let mut expanded_context_cursor_map: HashMap<usize, ContextExpandTarget> = HashMap::new();
     let mut cluster_cursor_rows: Vec<usize> = Vec::new();
     let mut hunk_header_rows: Vec<(usize, usize, usize)> = Vec::new();
     let file_path = file.path.clone();
@@ -970,7 +1072,12 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
         })
         .collect();
 
-    let adaptive_runs = adaptive_hidden_runs_for_rendering(annotated, expanded, file_index);
+    let (adaptive_runs, adaptive_expanded_line_to_start) = adaptive_hidden_runs_for_rendering(
+        annotated,
+        expanded,
+        view.adaptive_fold_expanded,
+        file_index,
+    );
     let adaptive_skip: HashSet<usize> = adaptive_runs
         .iter()
         .flat_map(|(&start, &count)| (start + 1)..start + count)
@@ -994,6 +1101,9 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
         .collect();
 
     let mut hunk_count: usize = 0;
+    let mut current_hunk_body_start: Option<usize> = None;
+    let mut current_hunk_first_code: Option<usize> = None;
+    let mut current_hunk_last_code: Option<usize> = None;
     for (line_idx, aline) in annotated.lines.iter().enumerate() {
         let current_idx = rows.len();
         if hunk_count > 0 && aline.kind != AnnotatedLineKind::HunkHeader {
@@ -1013,12 +1123,18 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                     start: line_idx,
                 },
             );
+            adaptive_fold_cursor_map.insert(current_idx, (file_index, line_idx));
+            current_hunk_first_code.get_or_insert(current_idx);
+            current_hunk_last_code = Some(current_idx);
             push_plain(
                 &mut rows,
                 &mut cursor_targets,
                 &mut reaction_targets,
                 &mut moved_targets,
-                UnifiedRow::AdaptiveFold { hidden_count },
+                UnifiedRow::AdaptiveFold {
+                    line_idx,
+                    hidden_count,
+                },
             );
             continue;
         }
@@ -1031,6 +1147,8 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                 },
             );
             density_fold_cursor_map.insert(current_idx, (file_index, line_idx));
+            current_hunk_first_code.get_or_insert(current_idx);
+            current_hunk_last_code = Some(current_idx);
             push_plain(
                 &mut rows,
                 &mut cursor_targets,
@@ -1057,6 +1175,61 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
 
         if aline.kind == AnnotatedLineKind::HunkHeader {
             if hunk_count > 0 {
+                let prev_hunk = hunk_count - 1;
+                if let Some(body_start) = current_hunk_body_start.take() {
+                    record_hunk_body_expand_targets(
+                        &mut context_expand_cursor_map,
+                        prev_hunk,
+                        body_start,
+                        rows.len(),
+                        current_hunk_first_code.take(),
+                        current_hunk_last_code.take(),
+                    );
+                }
+                let below_target = ContextExpandTarget::below(prev_hunk);
+                if let Some(exp_lines) = expanded.get(&(file_index, below_target)) {
+                    let hunks = expanded_hunks.get_or_insert_with(|| {
+                        preprocess_hunks(&file.hunks, view.diff_ignore_whitespace)
+                    });
+                    let exp_range =
+                        below_context_window(hunks.as_ref(), prev_hunk, exp_lines.len());
+                    for (i, line) in exp_lines.iter().enumerate() {
+                        let old_line = exp_range
+                            .as_ref()
+                            .map(|range| range.old_start + i)
+                            .unwrap_or(i + 1);
+                        let new_line = exp_range
+                            .as_ref()
+                            .map(|range| range.new_start + i)
+                            .unwrap_or(i + 1);
+                        let wrapped_rows = match view.code_wrap_width {
+                            Some(width) => wrapped_code_row_count(
+                                &format!(" {}", crate::types::replace_tabs(line)),
+                                width,
+                            ),
+                            None => 1,
+                        };
+                        for wrap_offset in 0..wrapped_rows {
+                            let row_idx = rows.len();
+                            expanded_context_cursor_map.insert(row_idx, below_target);
+                            push_plain(
+                                &mut rows,
+                                &mut cursor_targets,
+                                &mut reaction_targets,
+                                &mut moved_targets,
+                                UnifiedRow::ExpandedContext {
+                                    target: below_target,
+                                    line_offset: i,
+                                    old_line,
+                                    new_line,
+                                    wrap_offset,
+                                },
+                            );
+                        }
+                    }
+                }
+                let sep_row = rows.len();
+                context_expand_cursor_map.insert(sep_row, below_target);
                 push_plain(
                     &mut rows,
                     &mut cursor_targets,
@@ -1065,10 +1238,12 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                     UnifiedRow::HunkSep,
                 );
             }
+            let above_target = ContextExpandTarget::above(hunk_count);
             if let Some(summary) = cluster_start_map.get(&hunk_count) {
                 let row_idx = rows.len();
                 cluster_cursor_rows.push(row_idx);
                 hunk_header_cursor_map.insert(row_idx, hunk_count);
+                context_expand_cursor_map.insert(row_idx, above_target);
                 push_plain(
                     &mut rows,
                     &mut cursor_targets,
@@ -1079,7 +1254,7 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                     },
                 );
             }
-            if let Some(exp_lines) = expanded.get(&(file_index, hunk_count)) {
+            if let Some(exp_lines) = expanded.get(&(file_index, above_target)) {
                 let hunks = expanded_hunks.get_or_insert_with(|| {
                     preprocess_hunks(&file.hunks, view.diff_ignore_whitespace)
                 });
@@ -1103,14 +1278,14 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                     };
                     for wrap_offset in 0..wrapped_rows {
                         let row_idx = rows.len();
-                        expanded_context_cursor_map.insert(row_idx, hunk_count);
+                        expanded_context_cursor_map.insert(row_idx, above_target);
                         push_plain(
                             &mut rows,
                             &mut cursor_targets,
                             &mut reaction_targets,
                             &mut moved_targets,
                             UnifiedRow::ExpandedContext {
-                                hunk_idx: hunk_count,
+                                target: above_target,
                                 line_offset: i,
                                 old_line,
                                 new_line,
@@ -1124,6 +1299,7 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
             hunk_count += 1;
             let row_idx = rows.len();
             hunk_header_cursor_map.insert(row_idx, hunk_idx);
+            context_expand_cursor_map.insert(row_idx, above_target);
             hunk_header_rows.push((row_idx, line_idx, hunk_idx));
             push_plain(
                 &mut rows,
@@ -1132,6 +1308,9 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                 &mut moved_targets,
                 UnifiedRow::HunkHeader { line_idx, hunk_idx },
             );
+            current_hunk_body_start = Some(rows.len());
+            current_hunk_first_code = None;
+            current_hunk_last_code = None;
         } else if let Some(&block_count) = indent_fold_starts.get(&line_idx) {
             let row_idx = rows.len();
             fold_preview_cursor_map.insert(
@@ -1142,6 +1321,8 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                 },
             );
             fold_cursor_map.insert(row_idx, (file_index, line_idx));
+            current_hunk_first_code.get_or_insert(row_idx);
+            current_hunk_last_code = Some(row_idx);
             push_plain(
                 &mut rows,
                 &mut cursor_targets,
@@ -1156,6 +1337,9 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
             }
             if let Some(&run_start) = density_expanded_line_to_start.get(&line_idx) {
                 density_fold_cursor_map.insert(row_idx, (file_index, run_start));
+            }
+            if let Some(&run_start) = adaptive_expanded_line_to_start.get(&line_idx) {
+                adaptive_fold_cursor_map.insert(row_idx, (file_index, run_start));
             }
             if view.moved_code.block(file_index, aline.diff_idx).is_some() {
                 let moved_target =
@@ -1173,6 +1357,7 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
 
             let line_row_idx = rows.len();
             diff_line_cursor_map.insert(aline.diff_idx, line_row_idx);
+            current_hunk_first_code.get_or_insert(line_row_idx);
             let comment_target = match aline.kind {
                 AnnotatedLineKind::Added | AnnotatedLineKind::Context => {
                     if let Some(line) = aline.new_line {
@@ -1222,6 +1407,9 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                     if let Some(&run_start) = density_expanded_line_to_start.get(&line_idx) {
                         density_fold_cursor_map.insert(wrapped_row_idx, (file_index, run_start));
                     }
+                    if let Some(&run_start) = adaptive_expanded_line_to_start.get(&line_idx) {
+                        adaptive_fold_cursor_map.insert(wrapped_row_idx, (file_index, run_start));
+                    }
                 }
                 rows.push(UnifiedRow::DiffLine {
                     line_idx,
@@ -1230,6 +1418,7 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
                 cursor_targets.push(comment_target.clone());
                 reaction_targets.push(None);
                 moved_targets.push(moved_target);
+                current_hunk_last_code = Some(wrapped_row_idx);
             }
 
             for ann_idx in 0..aline.ci_annotations.len() {
@@ -1289,41 +1478,56 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
         }
     }
 
-    if let Some(exp_lines) = expanded.get(&(file_index, hunk_count)) {
-        let hunks = expanded_hunks
-            .get_or_insert_with(|| preprocess_hunks(&file.hunks, view.diff_ignore_whitespace));
-        let exp_range = tail_context_window(hunks.as_ref(), exp_lines.len());
-        for (i, line) in exp_lines.iter().enumerate() {
-            let old_line = exp_range
-                .as_ref()
-                .map(|range| range.old_start + i)
-                .unwrap_or(i + 1);
-            let new_line = exp_range
-                .as_ref()
-                .map(|range| range.new_start + i)
-                .unwrap_or(i + 1);
-            let wrapped_rows = match view.code_wrap_width {
-                Some(width) => {
-                    wrapped_code_row_count(&format!(" {}", crate::types::replace_tabs(line)), width)
+    if hunk_count > 0 {
+        let last_hunk = hunk_count - 1;
+        if let Some(body_start) = current_hunk_body_start.take() {
+            record_hunk_body_expand_targets(
+                &mut context_expand_cursor_map,
+                last_hunk,
+                body_start,
+                rows.len(),
+                current_hunk_first_code.take(),
+                current_hunk_last_code.take(),
+            );
+        }
+        let tail_target = ContextExpandTarget::below(last_hunk);
+        if let Some(exp_lines) = expanded.get(&(file_index, tail_target)) {
+            let hunks = expanded_hunks
+                .get_or_insert_with(|| preprocess_hunks(&file.hunks, view.diff_ignore_whitespace));
+            let exp_range = below_context_window(hunks.as_ref(), last_hunk, exp_lines.len());
+            for (i, line) in exp_lines.iter().enumerate() {
+                let old_line = exp_range
+                    .as_ref()
+                    .map(|range| range.old_start + i)
+                    .unwrap_or(i + 1);
+                let new_line = exp_range
+                    .as_ref()
+                    .map(|range| range.new_start + i)
+                    .unwrap_or(i + 1);
+                let wrapped_rows = match view.code_wrap_width {
+                    Some(width) => wrapped_code_row_count(
+                        &format!(" {}", crate::types::replace_tabs(line)),
+                        width,
+                    ),
+                    None => 1,
+                };
+                for wrap_offset in 0..wrapped_rows {
+                    let row_idx = rows.len();
+                    expanded_context_cursor_map.insert(row_idx, tail_target);
+                    push_plain(
+                        &mut rows,
+                        &mut cursor_targets,
+                        &mut reaction_targets,
+                        &mut moved_targets,
+                        UnifiedRow::ExpandedContext {
+                            target: tail_target,
+                            line_offset: i,
+                            old_line,
+                            new_line,
+                            wrap_offset,
+                        },
+                    );
                 }
-                None => 1,
-            };
-            for wrap_offset in 0..wrapped_rows {
-                let row_idx = rows.len();
-                expanded_context_cursor_map.insert(row_idx, hunk_count);
-                push_plain(
-                    &mut rows,
-                    &mut cursor_targets,
-                    &mut reaction_targets,
-                    &mut moved_targets,
-                    UnifiedRow::ExpandedContext {
-                        hunk_idx: hunk_count,
-                        line_offset: i,
-                        old_line,
-                        new_line,
-                        wrap_offset,
-                    },
-                );
             }
         }
     }
@@ -1342,8 +1546,10 @@ fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
         indent_fold: Arc::new(fold_cursor_map),
         fold_preview: Arc::new(fold_preview_cursor_map),
         density_fold: Arc::new(density_fold_cursor_map),
+        adaptive_fold: Arc::new(adaptive_fold_cursor_map),
         fold_anchor: Arc::new(HashMap::new()),
         hunk_header: Arc::new(hunk_header_cursor_map),
+        context_expand: Arc::new(context_expand_cursor_map),
         expanded_context: Arc::new(expanded_context_cursor_map),
         cluster_rows: Arc::new(cluster_cursor_rows),
         comments: Arc::new(cursor_targets),
@@ -1392,6 +1598,7 @@ fn get_or_build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayout {
     let folds_fingerprint = unified_folds_fingerprint(
         view.file_index,
         view.expanded_ranges,
+        view.adaptive_fold_expanded,
         view.indent_fold_expanded,
         view.density_fold_expanded,
     );
@@ -1443,7 +1650,8 @@ struct UnifiedView<'a> {
     diff_h_scroll: usize,
     diff_cursor: usize,
     comment_selection_anchor: Option<usize>,
-    expanded_ranges: &'a HashMap<(usize, usize), Vec<String>>,
+    expanded_ranges: &'a HashMap<(usize, ContextExpandTarget), Vec<String>>,
+    adaptive_fold_expanded: &'a HashSet<(usize, usize)>,
     indent_fold_expanded: &'a HashSet<(usize, usize)>,
     density_mode: DensityMode,
     density_fold_expanded: &'a HashSet<(usize, usize)>,
@@ -1494,6 +1702,7 @@ fn render_unified(
         diff_cursor,
         comment_selection_anchor,
         expanded_ranges,
+        adaptive_fold_expanded: _,
         indent_fold_expanded: _,
         density_mode,
         density_fold_expanded: _,
@@ -1841,7 +2050,14 @@ fn render_unified(
                     pi_item
                 });
             }
-            UnifiedRow::AdaptiveFold { hidden_count } => {
+            UnifiedRow::AdaptiveFold {
+                line_idx,
+                hidden_count,
+            } => {
+                fold_anchor_cursor_map.insert(
+                    current_idx,
+                    (annotated.lines[*line_idx].diff_idx, vis_offset),
+                );
                 let text = format!(" ⋯ {} lines ⋯", hidden_count);
                 let (style, row_bg, ln_s) = if is_selected {
                     (
@@ -2000,14 +2216,14 @@ fn render_unified(
                 });
             }
             UnifiedRow::ExpandedContext {
-                hunk_idx,
+                target,
                 line_offset,
                 old_line,
                 new_line,
                 wrap_offset,
             } => {
                 let line_text = expanded_ranges
-                    .get(&(file_index, *hunk_idx))
+                    .get(&(file_index, *target))
                     .and_then(|lines| lines.get(*line_offset))
                     .map(String::as_str)
                     .unwrap_or("");
@@ -2088,12 +2304,12 @@ fn render_unified(
                 let bc = hunk_breadcrumbs.get(*hunk_idx).and_then(|b| b.as_deref());
                 let header_badge = hunk_review_hints.get(*hunk_idx).copied().flatten();
                 let effective_hunks = preprocess_hunks(&file.hunks, diff_ignore_whitespace);
-                let expanded_len = expanded_ranges
-                    .get(&(file_index, *hunk_idx))
-                    .map_or(0, Vec::len);
-                let hidden_gap = expanded_context_range(effective_hunks.as_ref(), *hunk_idx)
-                    .map(|r| r.count.saturating_sub(expanded_len))
-                    .filter(|&n| n > 0);
+                let hidden_gap = remaining_hidden_gap(
+                    effective_hunks.as_ref(),
+                    expanded_ranges,
+                    file_index,
+                    *hunk_idx,
+                );
                 let header_line = hunk_header_line_with_badge_and_gap(
                     &aline.content,
                     content_w,
@@ -2834,9 +3050,13 @@ mod tests {
             substitutions: vec![],
         };
 
-        let runs = adaptive_hidden_runs_for_rendering(
+        let (runs, _) = adaptive_hidden_runs_for_rendering(
             &annotated,
-            &HashMap::from([((0, 1), vec!["line2".to_string(), "line3".to_string()])]),
+            &HashMap::from([(
+                (0, ContextExpandTarget::above(1)),
+                vec!["line2".to_string(), "line3".to_string()],
+            )]),
+            &HashSet::new(),
             0,
         );
 
@@ -2873,7 +3093,10 @@ mod tests {
             80,
             0,
             &HashSet::new(),
-            &HashMap::from([((0, 1), vec!["line2".to_string(), "line3".to_string()])]),
+            &HashMap::from([(
+                (0, ContextExpandTarget::above(1)),
+                vec!["line2".to_string(), "line3".to_string()],
+            )]),
             DensityMode::Normal,
             &HashSet::new(),
             0,
@@ -3768,6 +3991,205 @@ mod tests {
             sticky_bg,
             "sticky header should cover line number column"
         );
+        UNIFIED_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    #[test]
+    fn unified_zx_expands_targeted_position_above_or_below_hunk() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(
+            src_dir.join("lib.rs"),
+            (1..=80)
+                .map(|line| format!("line_{line}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+
+        let mut app = crate::app::App::new_test(crate::local::LocalRepo {
+            root: dir.path().to_path_buf(),
+            owner: "owner".to_string(),
+            repo: "repo".to_string(),
+        });
+        app.set_worktree_path_for_test(dir.path().to_path_buf());
+        let patch = "\
+@@ -20,4 +20,4 @@ fn first()
+ line_20
+-old_21
++line_21
+ line_22
+ line_23
+@@ -60,4 +60,4 @@ fn second()
+ line_60
+-old_61
++line_61
+ line_62
+ line_63";
+        app.set_diff_files_for_test(vec![DiffFile::from_patch("src/lib.rs", patch, "modified")]);
+        app.set_review_screen_for_test(DiffFocus::DiffContent);
+
+        let mut terminal = Terminal::new(TestBackend::new(90, 30)).unwrap();
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+
+        // Rows:
+        // 0: HunkHeader 0, 1..=5: hunk 0 body (line_20, -old_21, +line_21, line_22, line_23),
+        // 6: HunkSep, 7: HunkHeader 1, 8..=12: hunk 1 body.
+        assert_eq!(
+            app.context_expand_target_at_cursor(),
+            Some(ContextExpandTarget::above(0))
+        );
+
+        // Move to bottom line of hunk 0 (row 5: line_23) and press zx -> expands below hunk 0.
+        app.set_diff_cursor_for_test(5);
+        assert_eq!(
+            app.context_expand_target_at_cursor(),
+            Some(ContextExpandTarget::below(0))
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+
+        assert!(
+            !app.expanded_ranges()
+                .contains_key(&(0, ContextExpandTarget::above(0)))
+        );
+        let below_0 = app
+            .expanded_ranges()
+            .get(&(0, ContextExpandTarget::below(0)))
+            .expect("bottom of hunk 0 should expand below hunk 0");
+        assert_eq!(below_0.first().map(String::as_str), Some("line_24"));
+        assert_eq!(below_0.last().map(String::as_str), Some("line_33"));
+
+        // Redraw and confirm expanded lines render below hunk 0 and gap count on hunk 1 shrunk from 36 to 26.
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let rendered: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let pos_line_23 = rendered.find("line_23").expect("line_23 should render");
+        let pos_line_24 = rendered.find("line_24").expect("line_24 should render");
+        let pos_second = rendered
+            .find("fn second()")
+            .expect("hunk 1 header should render");
+        assert!(pos_line_23 < pos_line_24 && pos_line_24 < pos_second);
+        assert!(
+            rendered.contains("⋯ 26 lines"),
+            "expected hunk 1 hidden gap to shrink from 36 to 26:\n{rendered}"
+        );
+
+        // Move to bottom line of last hunk (hunk 1) and press zx -> expands tail (64..=73) without expanding above hunk 1.
+        app.set_diff_cursor_for_test(22);
+        assert_eq!(
+            app.context_expand_target_at_cursor(),
+            Some(ContextExpandTarget::below(1))
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert!(
+            !app.expanded_ranges()
+                .contains_key(&(0, ContextExpandTarget::above(1)))
+        );
+        let below_1 = app
+            .expanded_ranges()
+            .get(&(0, ContextExpandTarget::below(1)))
+            .expect("bottom of last hunk should expand tail");
+        assert_eq!(below_1.first().map(String::as_str), Some("line_64"));
+        assert_eq!(below_1.last().map(String::as_str), Some("line_73"));
+
+        UNIFIED_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    #[test]
+    fn unified_zx_expands_bottom_adaptive_fold_without_expanding_above_hunk() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(
+            src_dir.join("lib.rs"),
+            (1..=40)
+                .map(|line| format!("line_{line}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+
+        let mut app = crate::app::App::new_test(crate::local::LocalRepo {
+            root: dir.path().to_path_buf(),
+            owner: "owner".to_string(),
+            repo: "repo".to_string(),
+        });
+        app.set_worktree_path_for_test(dir.path().to_path_buf());
+        // Single-line edit with 3 context lines above and below -> outer context lines are adaptive-hidden.
+        let patch = "\
+@@ -20,7 +20,7 @@ fn small_edit()
+ line_20
+ line_21
+ line_22
+-old_23
++line_23
+ line_24
+ line_25
+ line_26";
+        app.set_diff_files_for_test(vec![DiffFile::from_patch("src/lib.rs", patch, "modified")]);
+        app.set_review_screen_for_test(DiffFocus::DiffContent);
+
+        let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+
+        // Rows: 0=HunkHeader, 1=AdaptiveFold(line_20), 2=line_21, 3=line_22, 4=-old_23, 5=+line_23, 6=line_24, 7=line_25, 8=AdaptiveFold(line_26).
+        app.set_diff_cursor_for_test(8);
+        assert!(
+            app.adaptive_fold_at_cursor().is_some(),
+            "bottom adaptive fold should be addressable at cursor"
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+
+        assert!(
+            app.expanded_ranges().is_empty(),
+            "expanding adaptive fold should not expand above the hunk"
+        );
+        assert_eq!(app.adaptive_fold_expanded().len(), 1);
+
+        terminal
+            .draw(|frame| draw_unified(frame, &app, frame.area()))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let rendered: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            rendered.contains("line_26"),
+            "bottom adaptive fold line should now be visible:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("line_20"),
+            "top adaptive fold should remain collapsed:\n{rendered}"
+        );
+
         UNIFIED_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
     }
 }

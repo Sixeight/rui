@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use crate::types::{CommentTarget, ReactionTarget};
+use crate::types::{CommentTarget, ContextExpandTarget, ReactionTarget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MovedJumpTarget {
@@ -19,10 +19,12 @@ pub(crate) enum FoldPreviewTarget {
 pub(crate) struct DiffCursorMaps {
     pub(crate) indent_fold: Arc<HashMap<usize, (usize, usize)>>,
     pub(crate) density_fold: Arc<HashMap<usize, (usize, usize)>>,
+    pub(crate) adaptive_fold: Arc<HashMap<usize, (usize, usize)>>,
     pub(crate) fold_preview: Arc<HashMap<usize, FoldPreviewTarget>>,
     pub(crate) fold_anchor: Arc<HashMap<usize, (usize, usize)>>,
     pub(crate) hunk_header: Arc<HashMap<usize, usize>>,
-    pub(crate) expanded_context: Arc<HashMap<usize, usize>>,
+    pub(crate) context_expand: Arc<HashMap<usize, ContextExpandTarget>>,
+    pub(crate) expanded_context: Arc<HashMap<usize, ContextExpandTarget>>,
     pub(crate) comments: Arc<Vec<CommentTarget>>,
     pub(crate) left_comments: Arc<Vec<CommentTarget>>,
     pub(crate) reactions: Arc<Vec<Option<ReactionTarget>>>,

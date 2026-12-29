@@ -22,7 +22,7 @@ use crate::types::{
     CommentTarget, CommentThread, DensityMode, DiffFile, DiffFocus, PendingReviewComment,
     format_datetime,
 };
-use crate::types::{expanded_context_range, expanded_context_window, tail_context_window};
+use crate::types::{ContextExpandTarget, below_context_window, expanded_context_window};
 
 use super::diff_cursor_maps::{DiffCursorMaps, FoldPreviewTarget, MovedJumpTarget};
 use super::helpers::{
@@ -41,7 +41,10 @@ use super::syntax::{
     fg_pending_body, fg_pending_border, fg_pending_header, find_syntax,
     precompute_file_highlights_with_source, review_border, side_cell_to_line,
 };
-use super::unified::{wrap_styled_code_line, wrapped_code_row_count};
+use super::unified::{
+    adaptive_hidden_runs_for_rendering, record_hunk_body_expand_targets, remaining_hidden_gap,
+    wrap_styled_code_line, wrapped_code_row_count,
+};
 
 #[derive(Clone)]
 pub(super) enum SideCell {
@@ -807,7 +810,8 @@ struct SideLayoutInput<'a> {
     comments_version: usize,
     syntax_ctx: (&'a SyntaxSet, &'a Theme),
     ignore_whitespace: bool,
-    expanded_ranges: &'a HashMap<(usize, usize), Vec<String>>,
+    expanded_ranges: &'a HashMap<(usize, ContextExpandTarget), Vec<String>>,
+    adaptive_fold_expanded: &'a HashSet<(usize, usize)>,
     density_mode: DensityMode,
     density_fold_expanded: &'a HashSet<(usize, usize)>,
     indent_fold_expanded: &'a HashSet<(usize, usize)>,
@@ -1051,7 +1055,15 @@ fn build_side_by_side_layout(
         .filter(|(start, _)| input.density_fold_expanded.contains(&(file_index, **start)))
         .flat_map(|(&start, &count)| (start..start + count).map(move |i| (i, start)))
         .collect();
+    let (adaptive_runs, adaptive_expanded_line_to_start) = adaptive_hidden_runs_for_rendering(
+        annotated,
+        expanded,
+        input.adaptive_fold_expanded,
+        file_index,
+    );
     let mut density_fold_cursor_map: std::collections::HashMap<usize, (usize, usize)> =
+        std::collections::HashMap::new();
+    let mut adaptive_fold_cursor_map: std::collections::HashMap<usize, (usize, usize)> =
         std::collections::HashMap::new();
     let mut indent_fold_cursor_map: std::collections::HashMap<usize, (usize, usize)> =
         std::collections::HashMap::new();
@@ -1063,9 +1075,14 @@ fn build_side_by_side_layout(
     let mut line_idx = 0;
     let mut block_idx = 0;
     let mut hunk_count: usize = 0;
+    let mut current_hunk_body_start: Option<usize> = None;
+    let mut current_hunk_first_code: Option<usize> = None;
+    let mut current_hunk_last_code: Option<usize> = None;
     let mut hunk_header_cursor_map: std::collections::HashMap<usize, usize> =
         std::collections::HashMap::new();
-    let mut expanded_context_cursor_map: std::collections::HashMap<usize, usize> =
+    let mut context_expand_cursor_map: std::collections::HashMap<usize, ContextExpandTarget> =
+        std::collections::HashMap::new();
+    let mut expanded_context_cursor_map: std::collections::HashMap<usize, ContextExpandTarget> =
         std::collections::HashMap::new();
     let mut cluster_cursor_rows = Vec::new();
     while line_idx < annotated.lines.len() {
@@ -1082,6 +1099,8 @@ fn build_side_by_side_layout(
                 },
             );
             density_fold_cursor_map.insert(row_count, (file_index, line_idx));
+            current_hunk_first_code.get_or_insert(row_count);
+            current_hunk_last_code = Some(row_count);
             fold_anchor_cursor_map.insert(
                 row_count,
                 (
@@ -1166,6 +1185,8 @@ fn build_side_by_side_layout(
                     file_index,
                     block.start,
                 );
+                current_hunk_first_code.get_or_insert(row_count);
+                current_hunk_last_code = Some(row_count);
                 fold_preview_cursor_map.insert(
                     row_count,
                     FoldPreviewTarget::Indent {
@@ -1208,6 +1229,8 @@ fn build_side_by_side_layout(
                 if let Some(&run_start) = expanded_run {
                     density_fold_cursor_map.insert(row_count, (file_index, run_start));
                 }
+                current_hunk_first_code.get_or_insert(row_count);
+                current_hunk_last_code = Some(row_count);
                 if row_count >= vis_start && row_count < vis_end {
                     let left = match rem_idx {
                         Some(idx) => {
@@ -1337,15 +1360,9 @@ fn build_side_by_side_layout(
         } else {
             let aline = &annotated.lines[line_idx];
             // Adaptive hidden: skip and show placeholder for consecutive hidden runs
-            if aline.is_adaptive_hidden {
+            if let Some(&count) = adaptive_runs.get(&line_idx) {
                 let run_start = line_idx;
-                let mut count = 0;
-                while line_idx < annotated.lines.len()
-                    && annotated.lines[line_idx].is_adaptive_hidden
-                {
-                    count += 1;
-                    line_idx += 1;
-                }
+                line_idx += count;
                 fold_preview_cursor_map.insert(
                     row_count,
                     FoldPreviewTarget::Adaptive {
@@ -1353,6 +1370,16 @@ fn build_side_by_side_layout(
                         start: run_start,
                     },
                 );
+                adaptive_fold_cursor_map.insert(row_count, (file_index, run_start));
+                fold_anchor_cursor_map.insert(
+                    row_count,
+                    (
+                        annotated.lines[run_start].diff_idx,
+                        row_count.saturating_sub(vis_start),
+                    ),
+                );
+                current_hunk_first_code.get_or_insert(row_count);
+                current_hunk_last_code = Some(row_count);
                 if row_count >= vis_start && row_count < vis_end {
                     let label = format!(" ⋯ {} lines ⋯", count);
                     rows.push(SideBySideRow {
@@ -1374,8 +1401,47 @@ fn build_side_by_side_layout(
             }
             match aline.kind {
                 AnnotatedLineKind::HunkHeader => {
-                    // Hunk separator (thin empty line between hunks)
+                    // Emit expanded context below previous hunk, then separator between hunks.
                     if hunk_count > 0 {
+                        let prev_hunk = hunk_count - 1;
+                        if let Some(body_start) = current_hunk_body_start.take() {
+                            record_hunk_body_expand_targets(
+                                &mut context_expand_cursor_map,
+                                prev_hunk,
+                                body_start,
+                                row_count,
+                                current_hunk_first_code.take(),
+                                current_hunk_last_code.take(),
+                            );
+                        }
+                        let below_target = ContextExpandTarget::below(prev_hunk);
+                        if let Some(exp_lines) = expanded.get(&(file_index, below_target)) {
+                            let exp_range =
+                                below_context_window(&hunks, prev_hunk, exp_lines.len());
+                            for (i, line) in exp_lines.iter().enumerate() {
+                                expanded_context_cursor_map.insert(row_count, below_target);
+                                if row_count >= vis_start && row_count < vis_end {
+                                    let old_line = exp_range
+                                        .as_ref()
+                                        .map(|range| range.old_start + i)
+                                        .unwrap_or(i + 1);
+                                    let new_line = exp_range
+                                        .as_ref()
+                                        .map(|range| range.new_start + i)
+                                        .unwrap_or(i + 1);
+                                    rows.push(expanded_context_row(line, old_line, new_line));
+                                }
+                                while cursor_targets.len() <= row_count {
+                                    cursor_targets.push(CommentTarget::None);
+                                    reaction_targets.push(None);
+                                }
+                                while moved_targets.len() <= row_count {
+                                    moved_targets.push(None);
+                                }
+                                row_count += 1;
+                            }
+                        }
+                        context_expand_cursor_map.insert(row_count, below_target);
                         if row_count >= vis_start && row_count < vis_end {
                             rows.push(SideBySideRow {
                                 left: SideCell::Empty,
@@ -1393,20 +1459,22 @@ fn build_side_by_side_layout(
                         }
                         row_count += 1;
                     }
+                    let above_target = ContextExpandTarget::above(hunk_count);
                     let bc = hunk_breadcrumbs.get(hunk_count).cloned().flatten();
                     if let Some(summary) = cluster_start_map.get(&hunk_count) {
                         cluster_cursor_rows.push(row_count);
                         hunk_header_cursor_map.insert(row_count, hunk_count);
+                        context_expand_cursor_map.insert(row_count, above_target);
                         if row_count >= vis_start && row_count < vis_end {
                             rows.push(cluster_header_row(summary));
                         }
                         row_count += 1;
                     }
-                    if let Some(exp_lines) = expanded.get(&(file_index, hunk_count)) {
+                    if let Some(exp_lines) = expanded.get(&(file_index, above_target)) {
                         let exp_range =
                             expanded_context_window(&hunks, hunk_count, exp_lines.len());
                         for (i, line) in exp_lines.iter().enumerate() {
-                            expanded_context_cursor_map.insert(row_count, hunk_count);
+                            expanded_context_cursor_map.insert(row_count, above_target);
                             if row_count >= vis_start && row_count < vis_end {
                                 let old_line = exp_range
                                     .as_ref()
@@ -1430,18 +1498,15 @@ fn build_side_by_side_layout(
                     }
                     hunk_count += 1;
                     hunk_header_cursor_map.insert(row_count, hunk_count - 1);
+                    context_expand_cursor_map.insert(row_count, above_target);
                     fold_anchor_cursor_map.insert(
                         row_count,
                         (aline.diff_idx, row_count.saturating_sub(vis_start)),
                     );
                     if row_count >= vis_start && row_count < vis_end {
                         let header_badge = hunk_review_hints.get(hunk_count - 1).copied().flatten();
-                        let expanded_len = expanded
-                            .get(&(file_index, hunk_count - 1))
-                            .map_or(0, Vec::len);
-                        let hidden_gap = expanded_context_range(&hunks, hunk_count - 1)
-                            .map(|r| r.count.saturating_sub(expanded_len))
-                            .filter(|&n| n > 0);
+                        let hidden_gap =
+                            remaining_hidden_gap(&hunks, expanded, file_index, hunk_count - 1);
                         rows.push(SideBySideRow {
                             left: SideCell::HunkHeader(
                                 aline.content.clone(),
@@ -1467,11 +1532,19 @@ fn build_side_by_side_layout(
                         });
                     }
                     row_count += 1;
+                    current_hunk_body_start = Some(row_count);
+                    current_hunk_first_code = None;
+                    current_hunk_last_code = None;
                 }
                 AnnotatedLineKind::Context => {
                     if let Some(&run_start) = density_expanded_line_to_start.get(&line_idx) {
                         density_fold_cursor_map.insert(row_count, (file_index, run_start));
                     }
+                    if let Some(&run_start) = adaptive_expanded_line_to_start.get(&line_idx) {
+                        adaptive_fold_cursor_map.insert(row_count, (file_index, run_start));
+                    }
+                    current_hunk_first_code.get_or_insert(row_count);
+                    current_hunk_last_code = Some(row_count);
                     if row_count >= vis_start && row_count < vis_end {
                         let ctx = aline.content.clone();
                         rows.push(SideBySideRow {
@@ -1556,6 +1629,8 @@ fn build_side_by_side_layout(
                         aline.kind,
                     );
                     // Standalone added line (not in a paired block)
+                    current_hunk_first_code.get_or_insert(row_count);
+                    current_hunk_last_code = Some(row_count);
                     if row_count >= vis_start && row_count < vis_end {
                         rows.push(SideBySideRow {
                             left: SideCell::Empty,
@@ -1622,6 +1697,8 @@ fn build_side_by_side_layout(
                     );
                     // Should not happen: all removed lines are in paired blocks
                     // But handle gracefully just in case
+                    current_hunk_first_code.get_or_insert(row_count);
+                    current_hunk_last_code = Some(row_count);
                     if row_count >= vis_start && row_count < vis_end {
                         rows.push(SideBySideRow {
                             left: SideCell::Removed(aline.content.clone(), None),
@@ -1679,29 +1756,43 @@ fn build_side_by_side_layout(
         }
     }
 
-    if let Some(exp_lines) = expanded.get(&(file_index, hunk_count)) {
-        let exp_range = tail_context_window(&hunks, exp_lines.len());
-        for (i, line) in exp_lines.iter().enumerate() {
-            expanded_context_cursor_map.insert(row_count, hunk_count);
-            if row_count >= vis_start && row_count < vis_end {
-                let old_line = exp_range
-                    .as_ref()
-                    .map(|range| range.old_start + i)
-                    .unwrap_or(i + 1);
-                let new_line = exp_range
-                    .as_ref()
-                    .map(|range| range.new_start + i)
-                    .unwrap_or(i + 1);
-                rows.push(expanded_context_row(line, old_line, new_line));
+    if hunk_count > 0 {
+        let last_hunk = hunk_count - 1;
+        if let Some(body_start) = current_hunk_body_start.take() {
+            record_hunk_body_expand_targets(
+                &mut context_expand_cursor_map,
+                last_hunk,
+                body_start,
+                row_count,
+                current_hunk_first_code.take(),
+                current_hunk_last_code.take(),
+            );
+        }
+        let tail_target = ContextExpandTarget::below(last_hunk);
+        if let Some(exp_lines) = expanded.get(&(file_index, tail_target)) {
+            let exp_range = below_context_window(&hunks, last_hunk, exp_lines.len());
+            for (i, line) in exp_lines.iter().enumerate() {
+                expanded_context_cursor_map.insert(row_count, tail_target);
+                if row_count >= vis_start && row_count < vis_end {
+                    let old_line = exp_range
+                        .as_ref()
+                        .map(|range| range.old_start + i)
+                        .unwrap_or(i + 1);
+                    let new_line = exp_range
+                        .as_ref()
+                        .map(|range| range.new_start + i)
+                        .unwrap_or(i + 1);
+                    rows.push(expanded_context_row(line, old_line, new_line));
+                }
+                while cursor_targets.len() <= row_count {
+                    cursor_targets.push(CommentTarget::None);
+                    reaction_targets.push(None);
+                }
+                while moved_targets.len() <= row_count {
+                    moved_targets.push(None);
+                }
+                row_count += 1;
             }
-            while cursor_targets.len() <= row_count {
-                cursor_targets.push(CommentTarget::None);
-                reaction_targets.push(None);
-            }
-            while moved_targets.len() <= row_count {
-                moved_targets.push(None);
-            }
-            row_count += 1;
         }
     }
 
@@ -1711,8 +1802,10 @@ fn build_side_by_side_layout(
     moved_targets.truncate(row_count);
     let maps = DiffCursorMaps {
         hunk_header: Arc::new(hunk_header_cursor_map),
+        context_expand: Arc::new(context_expand_cursor_map),
         expanded_context: Arc::new(expanded_context_cursor_map),
         density_fold: Arc::new(density_fold_cursor_map),
+        adaptive_fold: Arc::new(adaptive_fold_cursor_map),
         fold_anchor: Arc::new(fold_anchor_cursor_map),
         indent_fold: Arc::new(indent_fold_cursor_map),
         fold_preview: Arc::new(fold_preview_cursor_map),
@@ -1784,7 +1877,10 @@ fn expand_side_rows_for_wrap(
         }
     }
 
-    let remap_map = |orig: &HashMap<usize, usize>| -> HashMap<usize, usize> {
+    fn remap_row_map<V: Copy>(
+        orig: &HashMap<usize, V>,
+        old_to_new: &[(usize, usize)],
+    ) -> HashMap<usize, V> {
         let mut out = HashMap::with_capacity(orig.len());
         for (&old_row, &val) in orig {
             if let Some(&(start, count)) = old_to_new.get(old_row) {
@@ -1794,30 +1890,7 @@ fn expand_side_rows_for_wrap(
             }
         }
         out
-    };
-    let remap_pair_map = |orig: &HashMap<usize, (usize, usize)>| -> HashMap<usize, (usize, usize)> {
-        let mut out = HashMap::with_capacity(orig.len());
-        for (&old_row, &val) in orig {
-            if let Some(&(start, count)) = old_to_new.get(old_row) {
-                for r in start..start + count {
-                    out.insert(r, val);
-                }
-            }
-        }
-        out
-    };
-    let remap_preview_map =
-        |orig: &HashMap<usize, FoldPreviewTarget>| -> HashMap<usize, FoldPreviewTarget> {
-            let mut out = HashMap::with_capacity(orig.len());
-            for (&old_row, &val) in orig {
-                if let Some(&(start, count)) = old_to_new.get(old_row) {
-                    for r in start..start + count {
-                        out.insert(r, val);
-                    }
-                }
-            }
-            out
-        };
+    }
 
     let diff_lines: HashMap<usize, usize> = maps
         .diff_lines
@@ -1836,12 +1909,14 @@ fn expand_side_rows_for_wrap(
 
     let total = expanded_rows.len();
     let new_maps = DiffCursorMaps {
-        hunk_header: Arc::new(remap_map(&maps.hunk_header)),
-        expanded_context: Arc::new(remap_map(&maps.expanded_context)),
-        density_fold: Arc::new(remap_pair_map(&maps.density_fold)),
-        fold_anchor: Arc::new(remap_pair_map(&maps.fold_anchor)),
-        indent_fold: Arc::new(remap_pair_map(&maps.indent_fold)),
-        fold_preview: Arc::new(remap_preview_map(&maps.fold_preview)),
+        hunk_header: Arc::new(remap_row_map(&maps.hunk_header, &old_to_new)),
+        context_expand: Arc::new(remap_row_map(&maps.context_expand, &old_to_new)),
+        expanded_context: Arc::new(remap_row_map(&maps.expanded_context, &old_to_new)),
+        density_fold: Arc::new(remap_row_map(&maps.density_fold, &old_to_new)),
+        adaptive_fold: Arc::new(remap_row_map(&maps.adaptive_fold, &old_to_new)),
+        fold_anchor: Arc::new(remap_row_map(&maps.fold_anchor, &old_to_new)),
+        indent_fold: Arc::new(remap_row_map(&maps.indent_fold, &old_to_new)),
+        fold_preview: Arc::new(remap_row_map(&maps.fold_preview, &old_to_new)),
         comments: Arc::new(comments),
         left_comments: Arc::new(left_comments),
         reactions: Arc::new(reactions),
@@ -1894,6 +1969,7 @@ fn build_side_by_side_from_annotated_with_wrap(
         syntax_ctx: (app.syntax_set(), app.theme()),
         ignore_whitespace: app.diff_ignore_whitespace(),
         expanded_ranges: app.expanded_ranges(),
+        adaptive_fold_expanded: app.adaptive_fold_expanded(),
         density_mode: app.density_mode(),
         density_fold_expanded: app.density_fold_expanded(),
         indent_fold_expanded: app.indent_fold_expanded(),
@@ -3230,6 +3306,7 @@ mod tests {
             syntax_ctx: (app.syntax_set(), app.theme()),
             ignore_whitespace: app.diff_ignore_whitespace(),
             expanded_ranges: app.expanded_ranges(),
+            adaptive_fold_expanded: app.adaptive_fold_expanded(),
             density_mode: app.density_mode(),
             density_fold_expanded: app.density_fold_expanded(),
             indent_fold_expanded: app.indent_fold_expanded(),
@@ -3563,6 +3640,7 @@ mod tests {
             syntax_ctx: (app.syntax_set(), app.theme()),
             ignore_whitespace: app.diff_ignore_whitespace(),
             expanded_ranges: app.expanded_ranges(),
+            adaptive_fold_expanded: app.adaptive_fold_expanded(),
             density_mode: app.density_mode(),
             density_fold_expanded: app.density_fold_expanded(),
             indent_fold_expanded: app.indent_fold_expanded(),
@@ -3619,6 +3697,7 @@ mod tests {
             syntax_ctx: (app.syntax_set(), app.theme()),
             ignore_whitespace: app.diff_ignore_whitespace(),
             expanded_ranges: app.expanded_ranges(),
+            adaptive_fold_expanded: app.adaptive_fold_expanded(),
             density_mode: app.density_mode(),
             density_fold_expanded: app.density_fold_expanded(),
             indent_fold_expanded: app.indent_fold_expanded(),
@@ -3944,5 +4023,118 @@ mod tests {
             "needle_target should receive focused search highlight after scrolling past paired rows"
         );
         SIDE_LAYOUT_CACHE.with(|cache| *cache.borrow_mut() = None);
+    }
+
+    #[test]
+    fn side_by_side_layout_maps_above_and_below_context_targets_and_renders_below_hunk() {
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        let patch = "\
+@@ -20,4 +20,4 @@ fn first()
+ line_20
+-old_21
++line_21
+ line_22
+ line_23
+@@ -60,4 +60,4 @@ fn second()
+ line_60
+-old_61
++line_61
+ line_62
+ line_63";
+        app.set_diff_files_for_test(vec![DiffFile::from_patch("src/lib.rs", patch, "modified")]);
+        let annotated = crate::pipeline::annotate::annotate_diff(
+            &app.diff_files()[0].hunks,
+            &MovedCodeMap::empty(),
+            0,
+            &[],
+            &[],
+            "src/lib.rs",
+            false,
+            None,
+        );
+
+        let input = SideLayoutInput {
+            files: app.diff_files(),
+            file_index: 0,
+            comments_version: app.comments_version(),
+            syntax_ctx: (app.syntax_set(), app.theme()),
+            ignore_whitespace: false,
+            expanded_ranges: app.expanded_ranges(),
+            adaptive_fold_expanded: app.adaptive_fold_expanded(),
+            density_mode: app.density_mode(),
+            density_fold_expanded: app.density_fold_expanded(),
+            indent_fold_expanded: app.indent_fold_expanded(),
+            moved_code: app.moved_code(),
+            code_wrap_width: None,
+            comment_wrap_width: 60,
+        };
+        // Rows: 0=Hunk0, 1=line_20, 2=old/new_21, 3=line_22, 4=line_23, 5=HunkSep, 6=Hunk1, 7=line_60, 8=old/new_61, 9=line_62, 10=line_63.
+        let (_, _, maps) =
+            build_side_by_side_layout(&annotated, &[], &[], 0, usize::MAX, &input, &[]);
+        assert_eq!(
+            maps.context_expand.get(&0),
+            Some(&ContextExpandTarget::above(0))
+        );
+        assert_eq!(
+            maps.context_expand.get(&1),
+            Some(&ContextExpandTarget::above(0))
+        );
+        assert_eq!(
+            maps.context_expand.get(&4),
+            Some(&ContextExpandTarget::below(0))
+        );
+        assert_eq!(
+            maps.context_expand.get(&5),
+            Some(&ContextExpandTarget::below(0))
+        );
+        assert_eq!(
+            maps.context_expand.get(&6),
+            Some(&ContextExpandTarget::above(1))
+        );
+        assert_eq!(
+            maps.context_expand.get(&10),
+            Some(&ContextExpandTarget::below(1))
+        );
+
+        // Expanding below hunk 0 renders expanded lines right after hunk 0 and reduces hunk 1 gap count.
+        app.set_expanded_target_for_test(
+            0,
+            ContextExpandTarget::below(0),
+            vec!["line_24".into(), "line_25".into()],
+        );
+        let input = SideLayoutInput {
+            files: app.diff_files(),
+            file_index: 0,
+            comments_version: app.comments_version(),
+            syntax_ctx: (app.syntax_set(), app.theme()),
+            ignore_whitespace: false,
+            expanded_ranges: app.expanded_ranges(),
+            adaptive_fold_expanded: app.adaptive_fold_expanded(),
+            density_mode: app.density_mode(),
+            density_fold_expanded: app.density_fold_expanded(),
+            indent_fold_expanded: app.indent_fold_expanded(),
+            moved_code: app.moved_code(),
+            code_wrap_width: None,
+            comment_wrap_width: 60,
+        };
+        let (rows, _, maps) =
+            build_side_by_side_layout(&annotated, &[], &[], 0, usize::MAX, &input, &[]);
+        assert!(matches!(&rows[5].right, SideCell::ExpandedContext(s) if s == "line_24"));
+        assert_eq!(rows[5].right_line_no, Some(24));
+        assert!(matches!(&rows[6].right, SideCell::ExpandedContext(s) if s == "line_25"));
+        assert_eq!(rows[6].right_line_no, Some(25));
+        assert_eq!(
+            maps.expanded_context.get(&5),
+            Some(&ContextExpandTarget::below(0))
+        );
+        // Row 7 is HunkSep, row 8 is HunkHeader 1 with hidden gap 36 - 2 = 34.
+        assert!(matches!(
+            &rows[8].left,
+            SideCell::HunkHeader(_, _, _, Some(34))
+        ));
     }
 }

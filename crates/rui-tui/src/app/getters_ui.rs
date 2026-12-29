@@ -652,6 +652,10 @@ impl App {
         self.density_mode
     }
 
+    pub fn adaptive_fold_expanded(&self) -> &HashSet<(usize, usize)> {
+        &self.adaptive_fold_expanded
+    }
+
     pub fn density_fold_expanded(&self) -> &HashSet<(usize, usize)> {
         &self.density_fold_expanded
     }
@@ -1205,7 +1209,8 @@ mod tests {
             "@@ -1,1 +1,1 @@\n-old\n+new",
             "modified",
         )];
-        app.expanded_ranges.insert((0, 0), vec!["line".to_string()]);
+        app.expanded_ranges
+            .insert((0, ContextExpandTarget::above(0)), vec!["line".to_string()]);
 
         assert!(!app.current_file_forces_unified());
     }

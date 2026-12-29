@@ -108,6 +108,11 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_pr_panel_view_for_test(&mut self, view: PrPanelView) {
+        self.pr_panel_view = view;
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_pull_requests_for_test(&mut self, pull_requests: Vec<PullRequest>) {
         self.pull_requests = pull_requests;
         self.pr_version += 1;
@@ -541,6 +546,11 @@ impl App {
 
     pub fn set_pr_panel_total_lines(&self, n: usize) {
         self.pr_panel_total_lines.set(n);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pr_panel_total_lines(&self) -> usize {
+        self.pr_panel_total_lines.get()
     }
 
     pub(crate) fn set_conversation_row_texts(&self, texts: Vec<String>) {

@@ -1172,7 +1172,9 @@ use super::syntax::{
 };
 use markdown_content::{
     ConversationMarkdownWidth, conversation_markdown_blocks, conversation_markdown_content_width,
-    description_markdown_width, description_source_lines, should_render_markdown_block,
+    description_markdown_width, description_source_lines,
+    markdown_block_starts_before_viewport_end, markdown_may_exceed_line_estimate,
+    should_render_markdown_block,
 };
 
 /// Rows the conversation list reserves for an image.
@@ -1824,20 +1826,44 @@ pub(super) fn draw_conversation(frame: &mut Frame, app: &App, area: ratatui::lay
             let max_w = width.max_width(prefix_width);
             let content_width = conversation_markdown_content_width(max_w, prefix_width);
             let mermaid_width = u16::try_from(content_width).unwrap_or(u16::MAX);
+            let measured = if markdown_lazy_render {
+                app.measured_markdown_block_lines(text, content_width)
+            } else {
+                None
+            };
+            let last_measured = if markdown_lazy_render && measured.is_none() {
+                app.last_measured_markdown_block_lines(text)
+            } else {
+                None
+            };
             let estimated = if markdown_lazy_render {
-                super::markdown::with_mermaid_width(mermaid_width, || {
-                    super::markdown::markdown_line_count(text, content_width)
+                measured.unwrap_or_else(|| {
+                    let base = super::markdown::with_mermaid_width(mermaid_width, || {
+                        super::markdown::markdown_line_count(text, content_width)
+                    });
+                    last_measured.map_or(base, |prev| prev.max(base))
                 })
             } else {
                 0
             };
-            if should_render_markdown_block(
-                markdown_lazy_render,
-                items.len(),
-                estimated,
-                visible_scroll,
-                visible_height,
-            ) {
+            let force_measure = markdown_lazy_render
+                && measured.is_none()
+                && last_measured.is_none()
+                && markdown_block_starts_before_viewport_end(
+                    row_start,
+                    visible_scroll,
+                    visible_height,
+                )
+                && markdown_may_exceed_line_estimate(text);
+            if force_measure
+                || should_render_markdown_block(
+                    markdown_lazy_render,
+                    row_start,
+                    estimated,
+                    visible_scroll,
+                    visible_height,
+                )
+            {
                 let blocks = conversation_markdown_blocks(
                     text,
                     fg,
@@ -1856,6 +1882,11 @@ pub(super) fn draw_conversation(frame: &mut Frame, app: &App, area: ratatui::lay
                     prefix.clone(),
                     style,
                     app,
+                );
+                app.record_markdown_block_lines(
+                    text,
+                    content_width,
+                    items.len().saturating_sub(row_start),
                 );
             } else {
                 let placeholder_count = estimated.max(1);
@@ -4106,6 +4137,259 @@ mod tests {
             nerd_meta[3].contains("\u{eb77} infra") && nerd_meta[3].contains("\u{eb53} backend"),
             "{:?}",
             nerd_meta[3]
+        );
+    }
+
+    fn build_large_image_table_app(row_count: usize) -> (App, String) {
+        let mut body = String::from("| Row | Before | After |\n| --- | --- | --- |\n");
+        let mut urls = Vec::new();
+        for idx in 0..row_count {
+            let before = format!("https://example.com/table-before-{idx}.png");
+            let after = format!("https://example.com/table-after-{idx}.png");
+            body.push_str(&format!(
+                "| row-{idx} | <img width=\"400\" height=\"300\" alt=\"before-{idx}\" src=\"{before}\" /> | <img width=\"400\" height=\"300\" alt=\"after-{idx}\" src=\"{after}\" /> |\n"
+            ));
+            urls.push(before);
+            urls.push(after);
+        }
+
+        let mut pr = crate::types::PullRequest::for_test("owner", "repo", 1);
+        pr.body = body.clone();
+
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: "/tmp/repo".into(),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        let mut picker = Picker::from_fontsize((8, 16));
+        picker.set_protocol_type(ProtocolType::Halfblocks);
+        app.set_image_picker(picker);
+        for url in &urls {
+            app.request_image_fetch(url);
+            *app.image_cache().borrow_mut().get_mut(url).unwrap() = ImageState::Loaded(Box::new(
+                crate::app::LoadedImage::new(image::DynamicImage::new_rgba8(400, 300)),
+            ));
+        }
+        app.set_review_pr_for_test(pr);
+        app.set_diff_files_for_test(vec![crate::types::DiffFile::from_status(
+            "README.md",
+            "modified",
+        )]);
+        app.set_review_screen_for_test(DiffFocus::DiffContent);
+        (app, body)
+    }
+
+    fn buffer_rows(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> Vec<String> {
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf.cell((x, y)).unwrap().symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn large_image_table_in_description_scrolls_to_bottom_without_snapping_back() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let (mut app, _) = build_large_image_table_app(15);
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.reconcile_diff_scroll_after_draw();
+        let initial_total = app.pr_panel_total_lines();
+        assert!(
+            initial_total > 120,
+            "expected large rendered table height, got {initial_total}"
+        );
+        let expected_max_scroll = initial_total.saturating_sub(26);
+
+        // Step-by-step scrolling down with Ctrl+d must keep advancing and never snap to top.
+        let mut prev_scroll = app.diff_scroll();
+        for _ in 0..25 {
+            app.handle_key_for_test(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            app.reconcile_diff_scroll_after_draw();
+            assert!(
+                app.diff_scroll() >= prev_scroll,
+                "scroll snapped backwards from {prev_scroll} to {}",
+                app.diff_scroll()
+            );
+            assert_eq!(app.pr_panel_total_lines(), initial_total);
+            prev_scroll = app.diff_scroll();
+        }
+        assert_eq!(app.diff_scroll(), expected_max_scroll);
+        let rows = buffer_rows(&terminal);
+        assert!(
+            rows.iter().any(|row| row.contains("row-14")),
+            "expected last table row to be visible at bottom:\n{}",
+            rows.join("\n")
+        );
+
+        // Jumping directly to top then bottom with G must also stay at the bottom.
+        app.handle_key_for_test(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.reconcile_diff_scroll_after_draw();
+        assert_eq!(app.diff_scroll(), 0);
+
+        app.handle_key_for_test(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.reconcile_diff_scroll_after_draw();
+        assert_eq!(
+            app.diff_scroll(),
+            expected_max_scroll,
+            "G snapped back to scroll {}",
+            app.diff_scroll()
+        );
+        assert_eq!(app.pr_panel_total_lines(), initial_total);
+        let rows = buffer_rows(&terminal);
+        assert!(
+            rows.iter().any(|row| row.contains("row-14")),
+            "expected last table row after G:\n{}",
+            rows.join("\n")
+        );
+    }
+
+    #[test]
+    fn large_image_table_in_description_keeps_scroll_at_bottom_after_resize() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let (mut app, _) = build_large_image_table_app(15);
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.reconcile_diff_scroll_after_draw();
+        app.handle_key_for_test(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.reconcile_diff_scroll_after_draw();
+        let bottom_scroll = app.diff_scroll();
+        assert!(bottom_scroll > 100, "got {bottom_scroll}");
+
+        // Resize to a different width while scrolled to the bottom of the image table.
+        let mut resized = Terminal::new(TestBackend::new(86, 30)).unwrap();
+        resized.draw(|frame| app.draw(frame)).unwrap();
+        app.reconcile_diff_scroll_after_draw();
+
+        assert!(
+            app.diff_scroll() > 100,
+            "resize snapped scroll back to {}",
+            app.diff_scroll()
+        );
+        app.handle_key_for_test(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT));
+        resized.draw(|frame| app.draw(frame)).unwrap();
+        app.reconcile_diff_scroll_after_draw();
+        assert!(
+            app.diff_scroll() > 100,
+            "G after resize snapped scroll back to {}",
+            app.diff_scroll()
+        );
+        let rows = buffer_rows(&resized);
+        assert!(
+            rows.iter().any(|row| row.contains("row-14")),
+            "expected last table row after resize:\n{}",
+            rows.join("\n")
+        );
+    }
+
+    #[test]
+    fn markdown_may_exceed_line_estimate_detects_tables_media_and_snippets() {
+        assert!(markdown_may_exceed_line_estimate(
+            "![img](https://example.com/a.png)"
+        ));
+        assert!(markdown_may_exceed_line_estimate(
+            "| a | b |\n| --- | --- |"
+        ));
+        assert!(markdown_may_exceed_line_estimate("<IMG src=\"a.png\" />"));
+        assert!(markdown_may_exceed_line_estimate(
+            "<TABLE><tr><td>x</td></tr></TABLE>"
+        ));
+        assert!(markdown_may_exceed_line_estimate(
+            "<video src=\"demo.mp4\"></video>"
+        ));
+        assert!(markdown_may_exceed_line_estimate(
+            "https://github.com/owner/repo/blob/abc/src/lib.rs#L1-L20"
+        ));
+        assert!(!markdown_may_exceed_line_estimate(
+            "Plain paragraph with **bold** text and [a link](https://example.com)."
+        ));
+    }
+
+    #[test]
+    fn large_image_table_preserves_scroll_on_initial_draw_when_already_scrolled() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let (mut app, _) = build_large_image_table_app(15);
+        app.set_diff_scroll_for_test(110);
+        app.set_diff_cursor_for_test(120);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.reconcile_diff_scroll_after_draw();
+
+        assert_eq!(
+            app.diff_scroll(),
+            110,
+            "initial draw at restored scroll snapped back to {}",
+            app.diff_scroll()
+        );
+        assert!(app.pr_panel_total_lines() > 130);
+    }
+
+    #[test]
+    fn activity_comment_with_large_image_table_keeps_measured_height_when_scrolled_past() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let (mut app, table_body) = build_large_image_table_app(15);
+        let trailing_body = (0..60)
+            .map(|i| format!("trailing-line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        app.set_pr_panel_view_for_test(crate::types::PrPanelView::Activity);
+        app.set_timeline_for_test(vec![
+            crate::types::TimelineEntry::IssueComment {
+                id: Some(1),
+                author: "alice".into(),
+                body: table_body,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                reactions: HashMap::new(),
+                is_minimized: false,
+            },
+            crate::types::TimelineEntry::IssueComment {
+                id: Some(2),
+                author: "bob".into(),
+                body: trailing_body,
+                created_at: "2026-01-01T00:01:00Z".into(),
+                reactions: HashMap::new(),
+                is_minimized: false,
+            },
+        ]);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.reconcile_diff_scroll_after_draw();
+
+        // Scroll past the table comment into the trailing comment.
+        app.handle_key_for_test(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.reconcile_diff_scroll_after_draw();
+        let total_at_bottom = app.pr_panel_total_lines();
+
+        // Draw again at the bottom when the first comment is now far above the viewport:
+        // its measured height must remain intact so the trailing comment does not jump up.
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        app.reconcile_diff_scroll_after_draw();
+        assert_eq!(app.pr_panel_total_lines(), total_at_bottom);
+        assert!(app.diff_scroll() > 150, "got {}", app.diff_scroll());
+        let rows = buffer_rows(&terminal);
+        assert!(
+            rows.iter().any(|row| row.contains("trailing-line-59")),
+            "expected final trailing comment line:\n{}",
+            rows.join("\n")
         );
     }
 }

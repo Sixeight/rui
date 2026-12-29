@@ -459,6 +459,8 @@ impl App {
             cached_control_context: RefCell::new(None),
             cached_breadcrumbs: RefCell::new(LruCache::new(16)),
             cached_sbs_total: RefCell::new(LruCache::new(8)),
+            cached_markdown_block_lines: RefCell::new(LruCache::new(256)),
+            cached_markdown_block_last_lines: RefCell::new(LruCache::new(256)),
             cached_diff_items: RefCell::new(None),
             session_user_colors: RefCell::new(HashMap::new()),
             session_user_colors_key: RefCell::new(None),
@@ -739,7 +741,7 @@ impl App {
         self.review_summary_selected
     }
 
-    pub(super) fn draw(&self, frame: &mut Frame) {
+    pub(crate) fn draw(&self, frame: &mut Frame) {
         let area = frame.area();
         self.cached_terminal_size
             .set(Some((area.width, area.height)));

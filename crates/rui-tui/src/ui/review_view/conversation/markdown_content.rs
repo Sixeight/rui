@@ -9,6 +9,8 @@ use super::super::markdown::{
 };
 use super::super::syntax::fg_markdown_body;
 
+const LAZY_RENDER_MARGIN: usize = 24;
+
 pub(super) fn should_render_markdown_block(
     markdown_lazy_render: bool,
     block_start: usize,
@@ -19,12 +21,41 @@ pub(super) fn should_render_markdown_block(
     if !markdown_lazy_render {
         return true;
     }
-    let margin = 24usize;
     let block_lines = block_lines.max(1);
     let block_end = block_start.saturating_add(block_lines.saturating_sub(1));
-    let visible_start = scroll.saturating_sub(margin);
-    let visible_end = scroll.saturating_add(visible_height).saturating_add(margin);
+    let visible_start = scroll.saturating_sub(LAZY_RENDER_MARGIN);
+    let visible_end = scroll
+        .saturating_add(visible_height)
+        .saturating_add(LAZY_RENDER_MARGIN);
     block_start <= visible_end && block_end >= visible_start
+}
+
+pub(super) fn markdown_block_starts_before_viewport_end(
+    block_start: usize,
+    scroll: usize,
+    visible_height: usize,
+) -> bool {
+    let visible_end = scroll
+        .saturating_add(visible_height)
+        .saturating_add(LAZY_RENDER_MARGIN);
+    block_start <= visible_end
+}
+
+pub(super) fn markdown_may_exceed_line_estimate(text: &str) -> bool {
+    text.contains("![")
+        || text.contains('|')
+        || contains_ascii_ignore_case(text, "<img")
+        || contains_ascii_ignore_case(text, "<table")
+        || contains_ascii_ignore_case(text, "<video")
+        || text.contains("/blob/")
+}
+
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 pub(super) fn description_markdown_width(viewport_width: usize, prefix_width: usize) -> usize {

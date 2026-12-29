@@ -567,9 +567,10 @@ impl App {
         self.diff_filter_popup_index = 0;
         self.language_filter_popup = false;
         self.language_filter_popup_index = 0;
-        // Keyed by (file_index, hunk_idx), which means something different in
+        // Keyed by file index and hunk/line offsets, which mean something different in
         // the next PR.
         self.expanded_ranges.clear();
+        self.adaptive_fold_expanded.clear();
         self.diff_comments = Arc::new(HashMap::new());
         self.pr_comments = Arc::new(Vec::new());
         self.comments_loaded = false;
@@ -689,8 +690,11 @@ mod tests {
         let mut app = review_test_app();
         app.pull_requests = vec![PullRequest::for_test("owner", "repo", 1)];
         app.commit_selector_index = 10;
-        app.expanded_ranges
-            .insert((0, 0), vec!["context from PR #1".to_string()]);
+        app.expanded_ranges.insert(
+            (0, ContextExpandTarget::above(0)),
+            vec!["context from PR #1".to_string()],
+        );
+        app.adaptive_fold_expanded.insert((0, 3));
         app.diff_comments = Arc::new(HashMap::from([("src/lib.rs".to_string(), Vec::new())]));
         app.comment_etag = Some("W/\"etag-for-pr-1\"".to_string());
         app.diff_filter_popup = true;
@@ -700,6 +704,7 @@ mod tests {
 
         assert_eq!(app.commit_selector_index, 0);
         assert!(app.expanded_ranges.is_empty());
+        assert!(app.adaptive_fold_expanded.is_empty());
         assert!(app.diff_comments.is_empty());
         assert!(app.comment_etag.is_none());
         assert!(!app.diff_filter_popup);

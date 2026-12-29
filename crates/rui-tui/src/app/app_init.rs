@@ -612,6 +612,8 @@ impl App {
             show_whitespace: false,
             diff_wrap_lines,
             adaptive_context: true,
+            adaptive_fold_expanded: HashSet::new(),
+            adaptive_fold_cursor_map: RefCell::new(Arc::new(HashMap::new())),
             density_mode,
             density_fold_expanded: HashSet::new(),
             density_fold_cursor_map: RefCell::new(Arc::new(HashMap::new())),
@@ -620,6 +622,7 @@ impl App {
             fold_preview_cursor_map: RefCell::new(Arc::new(HashMap::new())),
             fold_anchor_cursor_map: RefCell::new(Arc::new(HashMap::new())),
             hunk_header_cursor_map: RefCell::new(Arc::new(HashMap::new())),
+            context_expand_cursor_map: RefCell::new(Arc::new(HashMap::new())),
             expanded_context_cursor_map: RefCell::new(Arc::new(HashMap::new())),
             cursor_comment_targets: RefCell::new(Arc::new(Vec::new())),
             cursor_left_comment_targets: RefCell::new(Arc::new(Vec::new())),
@@ -712,7 +715,9 @@ impl App {
         &self.ci_annotation_map
     }
 
-    pub fn expanded_ranges(&self) -> &std::collections::HashMap<(usize, usize), Vec<String>> {
+    pub fn expanded_ranges(
+        &self,
+    ) -> &std::collections::HashMap<(usize, ContextExpandTarget), Vec<String>> {
         &self.expanded_ranges
     }
 

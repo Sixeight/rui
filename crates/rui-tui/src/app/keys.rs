@@ -85,7 +85,7 @@ impl App {
         }
     }
 
-    pub(super) fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> bool {
+    pub(crate) fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> bool {
         self.handle_key_inner(key, true)
     }
 

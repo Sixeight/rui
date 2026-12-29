@@ -189,6 +189,7 @@ pub(crate) fn draw_unified(frame: &mut Frame, app: &App, area: ratatui::layout::
         diff_cursor: app.diff_cursor(),
         comment_selection_anchor: app.comment_selection_anchor(),
         expanded_ranges: expanded,
+        adaptive_fold_expanded: app.adaptive_fold_expanded(),
         indent_fold_expanded: app.indent_fold_expanded(),
         density_mode: app.density_mode(),
         density_fold_expanded: app.density_fold_expanded(),

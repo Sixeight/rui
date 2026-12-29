@@ -355,8 +355,25 @@ impl App {
         hunk_index: usize,
         lines: Vec<String>,
     ) {
-        self.expanded_ranges.insert((file_index, hunk_index), lines);
+        self.expanded_ranges
+            .insert((file_index, ContextExpandTarget::above(hunk_index)), lines);
         self.comments_version += 1;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_expanded_target_for_test(
+        &mut self,
+        file_index: usize,
+        target: ContextExpandTarget,
+        lines: Vec<String>,
+    ) {
+        self.expanded_ranges.insert((file_index, target), lines);
+        self.comments_version += 1;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_worktree_path_for_test(&mut self, path: std::path::PathBuf) {
+        self.worktree_path = Some(path);
     }
 
     pub(super) fn search_completions(&self, base: &str) -> Vec<String> {

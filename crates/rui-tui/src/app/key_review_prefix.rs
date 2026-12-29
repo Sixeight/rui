@@ -696,6 +696,20 @@ impl App {
                         }
                         self.indent_fold_expanded.insert((file_index, block_start));
                         self.comments_version += 1;
+                    } else if let Some((file_index, run_start)) = self
+                        .adaptive_fold_at_cursor()
+                        .filter(|key| !self.adaptive_fold_expanded.contains(key))
+                    {
+                        if let Some((diff_idx, viewport_row)) = self.fold_anchor_at_cursor() {
+                            self.pending_fold_anchor = Some(PendingFoldAnchor {
+                                file_index,
+                                diff_idx,
+                                viewport_row,
+                                queued_generation: self.cluster_rows_generation.get(),
+                            });
+                        }
+                        self.adaptive_fold_expanded.insert((file_index, run_start));
+                        self.comments_version += 1;
                     } else {
                         let pending_anchor =
                             self.fold_anchor_at_cursor()
@@ -719,12 +733,19 @@ impl App {
                     } else if let Some((file_index, block_start)) = self.indent_fold_at_cursor() {
                         self.indent_fold_expanded.remove(&(file_index, block_start));
                         self.comments_version += 1;
+                    } else if let Some((file_index, run_start)) = self
+                        .adaptive_fold_at_cursor()
+                        .filter(|key| self.adaptive_fold_expanded.contains(key))
+                    {
+                        self.adaptive_fold_expanded.remove(&(file_index, run_start));
+                        self.comments_version += 1;
                     } else {
                         self.collapse_context();
                     }
                 }
                 KeyCode::Char('a') => {
                     self.adaptive_context = !self.adaptive_context;
+                    self.adaptive_fold_expanded.clear();
                     self.comments_version += 1;
                 }
                 KeyCode::Char('s') => {
@@ -1154,6 +1175,36 @@ mod tests {
                 queued_generation: 0,
             })
         );
+    }
+
+    #[test]
+    fn fold_x_expands_and_collapses_adaptive_fold_at_cursor() {
+        let mut app = test_app();
+        app.diff_focus = DiffFocus::DiffContent;
+        app.diff_cursor = 7;
+        app.set_adaptive_fold_cursor_map(HashMap::from([(7, (0, 14))]));
+        app.set_fold_anchor_cursor_map(HashMap::from([(7, (18, 3))]));
+
+        app.pending_prefix = Some(PendingPrefix::Fold);
+        assert!(
+            app.handle_review_pending_z_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        );
+        assert!(app.adaptive_fold_expanded.contains(&(0, 14)));
+        assert_eq!(
+            app.pending_fold_anchor,
+            Some(PendingFoldAnchor {
+                file_index: 0,
+                diff_idx: 18,
+                viewport_row: 3,
+                queued_generation: 0,
+            })
+        );
+
+        app.pending_prefix = Some(PendingPrefix::Fold);
+        assert!(
+            app.handle_review_pending_z_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::NONE))
+        );
+        assert!(!app.adaptive_fold_expanded.contains(&(0, 14)));
     }
 
     #[test]

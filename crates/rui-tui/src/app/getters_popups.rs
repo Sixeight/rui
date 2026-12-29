@@ -762,6 +762,17 @@ impl App {
             .copied()
     }
 
+    pub fn set_adaptive_fold_cursor_map(&self, map: HashMap<usize, (usize, usize)>) {
+        *self.adaptive_fold_cursor_map.borrow_mut() = Arc::new(map);
+    }
+
+    pub fn adaptive_fold_at_cursor(&self) -> Option<(usize, usize)> {
+        self.adaptive_fold_cursor_map
+            .borrow()
+            .get(&self.diff_cursor)
+            .copied()
+    }
+
     pub(crate) fn fold_preview_target(&self) -> Option<FoldPreviewTarget> {
         self.fold_preview_target
             .filter(|target| self.current_fold_preview_candidate() == Some(*target))
@@ -771,11 +782,22 @@ impl App {
         *self.hunk_header_cursor_map.borrow_mut() = Arc::new(map);
     }
 
-    pub fn set_expanded_context_cursor_map(&self, map: HashMap<usize, usize>) {
+    pub fn set_context_expand_cursor_map(&self, map: HashMap<usize, ContextExpandTarget>) {
+        *self.context_expand_cursor_map.borrow_mut() = Arc::new(map);
+    }
+
+    pub fn context_expand_target_at_cursor(&self) -> Option<ContextExpandTarget> {
+        self.context_expand_cursor_map
+            .borrow()
+            .get(&self.diff_cursor)
+            .copied()
+    }
+
+    pub fn set_expanded_context_cursor_map(&self, map: HashMap<usize, ContextExpandTarget>) {
         *self.expanded_context_cursor_map.borrow_mut() = Arc::new(map);
     }
 
-    pub fn expanded_context_hunk_at_cursor(&self) -> Option<usize> {
+    pub fn expanded_context_target_at_cursor(&self) -> Option<ContextExpandTarget> {
         self.expanded_context_cursor_map
             .borrow()
             .get(&self.diff_cursor)
@@ -835,9 +857,11 @@ impl App {
         DiffCursorMaps {
             indent_fold: Arc::clone(&self.indent_fold_cursor_map.borrow()),
             density_fold: Arc::clone(&self.density_fold_cursor_map.borrow()),
+            adaptive_fold: Arc::clone(&self.adaptive_fold_cursor_map.borrow()),
             fold_preview: Arc::clone(&self.fold_preview_cursor_map.borrow()),
             fold_anchor: Arc::clone(&self.fold_anchor_cursor_map.borrow()),
             hunk_header: Arc::clone(&self.hunk_header_cursor_map.borrow()),
+            context_expand: Arc::clone(&self.context_expand_cursor_map.borrow()),
             expanded_context: Arc::clone(&self.expanded_context_cursor_map.borrow()),
             comments: Arc::clone(&self.cursor_comment_targets.borrow()),
             left_comments: Arc::clone(&self.cursor_left_comment_targets.borrow()),
@@ -851,9 +875,11 @@ impl App {
     pub(crate) fn restore_diff_cursor_maps(&self, maps: &DiffCursorMaps) {
         *self.indent_fold_cursor_map.borrow_mut() = Arc::clone(&maps.indent_fold);
         *self.density_fold_cursor_map.borrow_mut() = Arc::clone(&maps.density_fold);
+        *self.adaptive_fold_cursor_map.borrow_mut() = Arc::clone(&maps.adaptive_fold);
         *self.fold_preview_cursor_map.borrow_mut() = Arc::clone(&maps.fold_preview);
         *self.fold_anchor_cursor_map.borrow_mut() = Arc::clone(&maps.fold_anchor);
         *self.hunk_header_cursor_map.borrow_mut() = Arc::clone(&maps.hunk_header);
+        *self.context_expand_cursor_map.borrow_mut() = Arc::clone(&maps.context_expand);
         *self.expanded_context_cursor_map.borrow_mut() = Arc::clone(&maps.expanded_context);
         *self.cursor_comment_targets.borrow_mut() = Arc::clone(&maps.comments);
         *self.cursor_left_comment_targets.borrow_mut() = Arc::clone(&maps.left_comments);

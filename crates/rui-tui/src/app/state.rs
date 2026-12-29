@@ -762,7 +762,7 @@ mod tests {
             "modified",
         )]);
         app.expanded_ranges.insert(
-            (0, 1),
+            (0, crate::types::ContextExpandTarget::above(1)),
             (10..20).map(|i| format!("expanded line {i}")).collect(),
         );
         app.screen = crate::types::Screen::Review(0);

@@ -256,6 +256,14 @@ impl App {
         self.comment_list_filter
     }
 
+    pub fn comment_list_sort_key(&self) -> CommentSortKey {
+        self.comment_list_sort_key
+    }
+
+    pub fn comment_list_sort_dir(&self) -> SortDir {
+        self.comment_list_sort_dir
+    }
+
     pub fn is_comments_loading(&self) -> bool {
         !self.local_mode && !self.comments_loaded && (self.diff_loading || self.bg_refreshing)
     }

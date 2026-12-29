@@ -548,19 +548,24 @@ pub(super) fn draw_comment_list_popup(frame: &mut Frame, app: &App) {
         crate::app::CommentListFilter::Pr => " · PR",
         crate::app::CommentListFilter::Reviews => " · Reviews",
     };
+    let sort_suffix = format!(
+        " · {}{}",
+        app.comment_list_sort_key().label(),
+        app.comment_list_sort_dir().icon()
+    );
     let title = if show_loading {
         format!(
-            " Comments{filter_suffix} ({} loading) ",
+            " Comments{filter_suffix} ({} loading){sort_suffix} ",
             app.spinner_frame()
         )
     } else if resolved_hidden {
         format!(
-            " Comments{filter_suffix} ({}/{}) ",
+            " Comments{filter_suffix} ({}/{}){sort_suffix} ",
             items.len(),
             total_for_filter
         )
     } else {
-        format!(" Comments{filter_suffix} ({}) ", items.len())
+        format!(" Comments{filter_suffix} ({}){sort_suffix} ", items.len())
     };
     let selected = app.comment_list_index().min(items.len().saturating_sub(1));
     let selected_is_thread = matches!(
@@ -4071,7 +4076,12 @@ fn comment_list_popup_help_line_for_width(
     resolved_hidden: bool,
     selected_is_thread: bool,
 ) -> String {
-    let mut full = vec![("j/k", "move"), ("Tab", "pane"), ("f", "filter")];
+    let mut full = vec![
+        ("j/k", "move"),
+        ("Tab", "pane"),
+        ("f", "filter"),
+        ("s/S", "sort"),
+    ];
     if selected_is_thread {
         full.push(("Enter", "jump"));
     }
@@ -4081,7 +4091,12 @@ fn comment_list_popup_help_line_for_width(
     }
     full.push(("Esc", "close"));
 
-    let mut compact = vec![("j/k", "move"), ("Tab", "pane"), ("f", "filter")];
+    let mut compact = vec![
+        ("j/k", "move"),
+        ("Tab", "pane"),
+        ("f", "filter"),
+        ("s/S", "sort"),
+    ];
     if selected_is_thread {
         compact.push(("Enter", "jump"));
     }
@@ -4089,7 +4104,17 @@ fn comment_list_popup_help_line_for_width(
 
     fit_popup_help(
         popup_w,
-        &[&full, &compact, &[("j/k", "move"), ("Esc", "close")]],
+        &[
+            &full,
+            &compact,
+            &[
+                ("j/k", "move"),
+                ("f", "filter"),
+                ("s/S", "sort"),
+                ("Esc", "close"),
+            ],
+            &[("j/k", "move"), ("Esc", "close")],
+        ],
     )
 }
 
@@ -5599,8 +5624,8 @@ mod tests {
             .collect();
 
         assert!(
-            empty_text.contains("Comments (0)"),
-            "should show 0 count once loading finishes with no comments: {empty_text}"
+            empty_text.contains("Comments (0) · created↑"),
+            "should show 0 count and sort indicator once loading finishes with no comments: {empty_text}"
         );
         assert!(
             empty_text.contains("No comments"),
@@ -5617,6 +5642,7 @@ mod tests {
                 ("j/k", "move"),
                 ("Tab", "pane"),
                 ("f", "filter"),
+                ("s/S", "sort"),
                 ("Enter", "jump"),
                 ("y", "copy"),
                 ("Esc", "close"),

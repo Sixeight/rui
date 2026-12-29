@@ -1401,6 +1401,182 @@ mod tests {
     }
 
     #[test]
+    fn comment_list_s_and_shift_s_cycle_sort_key_and_direction_and_reorder_items() {
+        let mut app = App::new_test(test_local_repo());
+        app.comment_list_open = true;
+        app.hide_resolved_comments = false;
+
+        let make_comment = |id: u64, created_at: &str, path: &str, line: Option<u64>| {
+            crate::types::ReviewComment {
+                is_minimized: false,
+                id,
+                node_id: format!("RC_{id}"),
+                html_url: String::new(),
+                review_id: Some(10),
+                author: "alice".into(),
+                body: format!("comment {id}"),
+                created_at: created_at.into(),
+                path: path.into(),
+                line,
+                original_line: line,
+                side: "RIGHT".into(),
+                reactions: Default::default(),
+            }
+        };
+
+        // t_old_replied: created 01:00, updated 05:00 (reply), path src/z.rs:20, unresolved
+        let t_old_replied = crate::types::CommentThread {
+            node_id: "t_old_replied".into(),
+            path: "src/z.rs".into(),
+            line: Some(20),
+            original_line: Some(20),
+            side: "RIGHT".into(),
+            comments: vec![
+                make_comment(1, "2026-07-12T01:00:00Z", "src/z.rs", Some(20)),
+                make_comment(2, "2026-07-12T05:00:00Z", "src/z.rs", Some(20)),
+            ],
+            is_resolved: false,
+            is_outdated: false,
+        };
+        // t_outdated: created 02:00, updated 02:00, path src/a.rs:30, outdated unresolved
+        let t_outdated = crate::types::CommentThread {
+            node_id: "t_outdated".into(),
+            path: "src/a.rs".into(),
+            line: Some(30),
+            original_line: Some(30),
+            side: "RIGHT".into(),
+            comments: vec![make_comment(
+                3,
+                "2026-07-12T02:00:00Z",
+                "src/a.rs",
+                Some(30),
+            )],
+            is_resolved: false,
+            is_outdated: true,
+        };
+        // t_resolved: created 04:00, updated 04:00, path src/a.rs:5, resolved
+        let t_resolved = crate::types::CommentThread {
+            node_id: "t_resolved".into(),
+            path: "src/a.rs".into(),
+            line: Some(5),
+            original_line: Some(5),
+            side: "RIGHT".into(),
+            comments: vec![make_comment(4, "2026-07-12T04:00:00Z", "src/a.rs", Some(5))],
+            is_resolved: true,
+            is_outdated: false,
+        };
+        app.diff_comments = std::sync::Arc::new(std::collections::HashMap::from([
+            ("src/z.rs".into(), vec![t_old_replied]),
+            ("src/a.rs".into(), vec![t_outdated, t_resolved]),
+        ]));
+        // pr_mid: created 03:00, updated 03:00, active PR comment
+        app.pr_comments = std::sync::Arc::new(vec![test_pr_comment(
+            Some(99),
+            "bob",
+            "PR level note",
+            PrCommentType::IssueComment,
+            "2026-07-12T03:00:00Z",
+        )]);
+
+        let ids = |app: &App| -> Vec<String> {
+            app.comment_list_items()
+                .into_iter()
+                .map(|item| match item {
+                    CommentListItem::Thread(t) => t.node_id.clone(),
+                    CommentListItem::PrComment(c) => format!("pr_{}", c.id.unwrap_or(0)),
+                })
+                .collect()
+        };
+
+        // Default: Created Asc
+        assert_eq!(app.comment_list_sort_key(), CommentSortKey::Created);
+        assert_eq!(app.comment_list_sort_dir(), SortDir::Asc);
+        assert_eq!(
+            ids(&app),
+            vec!["t_old_replied", "t_outdated", "pr_99", "t_resolved"]
+        );
+
+        // Shift+S -> Created Desc (resets index & scroll)
+        app.comment_list_index = 2;
+        app.comment_list_scroll = 5;
+        app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
+        assert_eq!(app.comment_list_sort_key(), CommentSortKey::Created);
+        assert_eq!(app.comment_list_sort_dir(), SortDir::Desc);
+        assert_eq!(app.comment_list_index, 0);
+        assert_eq!(app.comment_list_scroll, 0);
+        assert_eq!(
+            app.flash_message.as_ref().map(|m| m.0.as_str()),
+            Some("Comments sort: created↓")
+        );
+        assert_eq!(
+            ids(&app),
+            vec!["t_resolved", "pr_99", "t_outdated", "t_old_replied"]
+        );
+
+        // s -> Updated Desc (t_old_replied has reply at 05:00 so it comes first)
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert_eq!(app.comment_list_sort_key(), CommentSortKey::Updated);
+        assert_eq!(app.comment_list_sort_dir(), SortDir::Desc);
+        assert_eq!(
+            ids(&app),
+            vec!["t_old_replied", "t_resolved", "pr_99", "t_outdated"]
+        );
+
+        // Shift+S -> Updated Asc
+        app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
+        assert_eq!(app.comment_list_sort_dir(), SortDir::Asc);
+        assert_eq!(
+            ids(&app),
+            vec!["t_outdated", "pr_99", "t_resolved", "t_old_replied"]
+        );
+
+        // s -> Path Asc (threads ordered by path+line, PR comment after threads)
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert_eq!(app.comment_list_sort_key(), CommentSortKey::Path);
+        assert_eq!(
+            ids(&app),
+            vec!["t_resolved", "t_outdated", "t_old_replied", "pr_99"]
+        );
+
+        // Shift+S -> Path Desc (threads reversed, PR comment still after threads)
+        app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
+        assert_eq!(app.comment_list_sort_dir(), SortDir::Desc);
+        assert_eq!(
+            ids(&app),
+            vec!["t_old_replied", "t_outdated", "t_resolved", "pr_99"]
+        );
+
+        // Shift+S back to Asc, then s -> Unresolved Asc (unresolved -> outdated -> PR -> resolved)
+        app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert_eq!(app.comment_list_sort_key(), CommentSortKey::Unresolved);
+        assert_eq!(app.comment_list_sort_dir(), SortDir::Asc);
+        assert_eq!(
+            ids(&app),
+            vec!["t_old_replied", "t_outdated", "pr_99", "t_resolved"]
+        );
+
+        // Shift+S -> Unresolved Desc (resolved -> PR -> outdated -> unresolved)
+        app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
+        assert_eq!(
+            ids(&app),
+            vec!["t_resolved", "pr_99", "t_outdated", "t_old_replied"]
+        );
+
+        // Reopening the popup preserves the chosen sort order.
+        app.toggle_comment_list_popup();
+        assert!(!app.comment_list_open);
+        app.toggle_comment_list_popup();
+        assert!(app.comment_list_open);
+        assert_eq!(app.comment_list_sort_key(), CommentSortKey::Unresolved);
+        assert_eq!(app.comment_list_sort_dir(), SortDir::Desc);
+
+        // s -> wraps back to Created
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert_eq!(app.comment_list_sort_key(), CommentSortKey::Created);
+    }
+
+    #[test]
     fn reviews_for_commit_groups_verdicts_and_keeps_latest_per_author() {
         let mut app = App::new_test(test_local_repo());
         let mut dismissed = test_pr_comment(

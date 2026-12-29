@@ -174,7 +174,7 @@ In Conversation and Markdown preview, place the cursor on a `<details>` summary 
 ## Additional Features
 
 - Quint (`.qnt`) and TLA+ (`.tla`) syntax highlighting and language filtering, including `quint` / `qnt` and `tla` / `tlaplus` / `tla+` Markdown code fences
-- Comments (`t` / `vt`): `z` toggles resolved/outdated threads and minimized comments, sharing the `fr` filter
+- Comments (`t` / `vt`): `s` cycles sort order (`created` / `updated` / `path` / `unresolved`), `S` toggles sort direction (`↑` / `↓`), and `z` toggles resolved/outdated threads and minimized comments, sharing the `fr` filter
 - Signal density peeks the first low-signal line (`zs` toggles)
 
 ## Development

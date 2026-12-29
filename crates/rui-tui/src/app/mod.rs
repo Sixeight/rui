@@ -24,12 +24,12 @@ use crate::pipeline::ci::CiAnnotationMap;
 use crate::pipeline::types::AnnotatedDiff;
 use crate::session::SessionStore;
 use crate::types::{
-    AttentionFilter, CiFilter, CommentTarget, CommentThread, CommitRange, DensityMode, DiffFile,
-    DiffFilter, DiffFocus, DiffHunk, DiffLine, DiffViewMode, DiffWalkKind, DraftFilter,
-    FileCategory, FileListLayoutItem, FileListViewMode, FileSortKey, MergeFocus, MergeMethod,
-    PendingReviewComment, PrComment, PrCommentType, PrCommit, PrListScope, PrOwnerFilter,
-    PrPanelView, PullRequest, ReviewEvent, ReviewFileCategory, Screen, SortDir, SortKey,
-    SubmitFocus, TimelineEntry, filter_whitespace_hunks, walk_diff,
+    AttentionFilter, CiFilter, CommentSortKey, CommentTarget, CommentThread, CommitRange,
+    DensityMode, DiffFile, DiffFilter, DiffFocus, DiffHunk, DiffLine, DiffViewMode, DiffWalkKind,
+    DraftFilter, FileCategory, FileListLayoutItem, FileListViewMode, FileSortKey, MergeFocus,
+    MergeMethod, PendingReviewComment, PrComment, PrCommentType, PrCommit, PrListScope,
+    PrOwnerFilter, PrPanelView, PullRequest, ReviewEvent, ReviewFileCategory, Screen, SortDir,
+    SortKey, SubmitFocus, TimelineEntry, filter_whitespace_hunks, walk_diff,
 };
 pub(crate) use crate::ui::review_view::diff_cursor_maps::{
     DiffCursorMaps, FoldPreviewTarget, MovedJumpTarget,
@@ -1131,6 +1131,8 @@ pub struct App {
     comment_list_index: usize,
     comment_list_scroll: usize,
     comment_list_filter: CommentListFilter,
+    comment_list_sort_key: CommentSortKey,
+    comment_list_sort_dir: SortDir,
     comment_detail_max_scroll: Cell<usize>,
     comment_detail_max_scroll_index: Cell<usize>,
     discussion_list_h_scroll: usize,
@@ -1407,6 +1409,41 @@ impl<'a> CommentListItem<'a> {
                 .map(|c| c.created_at.as_str())
                 .unwrap_or(""),
             Self::PrComment(comment) => comment.created_at.as_str(),
+        }
+    }
+
+    pub fn updated_at(&self) -> &str {
+        match self {
+            Self::Thread(thread) => thread
+                .comments
+                .iter()
+                .map(|c| c.created_at.as_str())
+                .max()
+                .unwrap_or(""),
+            Self::PrComment(comment) => comment.created_at.as_str(),
+        }
+    }
+
+    pub(super) fn unresolved_rank(&self) -> u8 {
+        match self {
+            Self::Thread(thread) => {
+                let minimized =
+                    !thread.comments.is_empty() && thread.comments.iter().all(|c| c.is_minimized);
+                if thread.is_resolved || minimized {
+                    3
+                } else if thread.is_outdated {
+                    1
+                } else {
+                    0
+                }
+            }
+            Self::PrComment(comment) => {
+                if comment.is_minimized {
+                    3
+                } else {
+                    2
+                }
+            }
         }
     }
 }

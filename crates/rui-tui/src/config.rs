@@ -1,7 +1,9 @@
 use serde::Deserialize;
 use std::path::PathBuf;
 
-use crate::types::{CiFilter, DensityMode, DiffFilter, DraftFilter, PrOwnerFilter};
+use crate::types::{
+    CiFilter, CommentSortKey, DensityMode, DiffFilter, DraftFilter, PrOwnerFilter, SortDir,
+};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -130,6 +132,8 @@ pub struct ReviewViewConfig {
     pub hide_viewed: bool,
     pub hide_generated: bool,
     pub hide_resolved_comments: bool,
+    pub comments_sort: CommentSortKey,
+    pub comments_sort_dir: SortDir,
     pub density: DensityMode,
     pub wrap_lines: bool,
     pub line_length_indicator: Option<usize>,
@@ -161,6 +165,8 @@ impl Default for ReviewViewConfig {
             hide_viewed: true,
             hide_generated: false,
             hide_resolved_comments: true,
+            comments_sort: CommentSortKey::Created,
+            comments_sort_dir: SortDir::Asc,
             density: DensityMode::Signal,
             wrap_lines: false,
             line_length_indicator: Some(120),
@@ -629,6 +635,8 @@ const UI_REVIEW_SCHEMA: TableSchema = TableSchema {
         "hide_viewed",
         "hide_generated",
         "hide_resolved_comments",
+        "comments_sort",
+        "comments_sort_dir",
         "density",
         "line_length_indicator",
         "performance_mode",
@@ -1420,6 +1428,8 @@ mod config_tests {
             hide_viewed = false
             hide_generated = true
             hide_resolved_comments = false
+            comments_sort = "updated"
+            comments_sort_dir = "desc"
             density = "normal"
             line_length_indicator = 100
             performance_mode = "speed"
@@ -1523,5 +1533,32 @@ mod config_tests {
             IconPreference::Auto
         );
         assert!(Config::parse("[ui]\nicons = \"emoji\"\n").is_err());
+    }
+
+    #[test]
+    fn review_comments_sort_defaults_to_created_asc_and_parses_explicit_values() {
+        let default_cfg = Config::parse("").unwrap();
+        assert_eq!(default_cfg.ui.review.comments_sort, CommentSortKey::Created);
+        assert_eq!(default_cfg.ui.review.comments_sort_dir, SortDir::Asc);
+
+        let parsed = Config::parse(
+            "[ui.review]\ncomments_sort = \"updated\"\ncomments_sort_dir = \"desc\"\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.ui.review.comments_sort, CommentSortKey::Updated);
+        assert_eq!(parsed.ui.review.comments_sort_dir, SortDir::Desc);
+
+        let path_cfg = Config::parse("[ui.review]\ncomments_sort = \"path\"\n").unwrap();
+        assert_eq!(path_cfg.ui.review.comments_sort, CommentSortKey::Path);
+
+        let unresolved_cfg =
+            Config::parse("[ui.review]\ncomments_sort = \"unresolved\"\n").unwrap();
+        assert_eq!(
+            unresolved_cfg.ui.review.comments_sort,
+            CommentSortKey::Unresolved
+        );
+
+        assert!(Config::parse("[ui.review]\ncomments_sort = \"author\"\n").is_err());
+        assert!(Config::parse("[ui.review]\ncomments_sort_dir = \"up\"\n").is_err());
     }
 }

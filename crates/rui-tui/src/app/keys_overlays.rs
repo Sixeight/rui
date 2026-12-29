@@ -564,6 +564,36 @@ impl App {
                     self.tick_count + 20,
                 ));
             }
+            KeyCode::Char('s') => {
+                crate::telemetry::record_action("change_comment_sort");
+                self.comment_list_sort_key = self.comment_list_sort_key.next();
+                self.comment_list_index = 0;
+                self.comment_list_scroll = 0;
+                self.comment_detail_max_scroll_index.set(usize::MAX);
+                self.flash_message = Some((
+                    format!(
+                        "Comments sort: {}{}",
+                        self.comment_list_sort_key.label(),
+                        self.comment_list_sort_dir.icon()
+                    ),
+                    self.tick_count + 20,
+                ));
+            }
+            KeyCode::Char('S') => {
+                crate::telemetry::record_action("change_comment_sort_direction");
+                self.comment_list_sort_dir = self.comment_list_sort_dir.toggle();
+                self.comment_list_index = 0;
+                self.comment_list_scroll = 0;
+                self.comment_detail_max_scroll_index.set(usize::MAX);
+                self.flash_message = Some((
+                    format!(
+                        "Comments sort: {}{}",
+                        self.comment_list_sort_key.label(),
+                        self.comment_list_sort_dir.icon()
+                    ),
+                    self.tick_count + 20,
+                ));
+            }
             KeyCode::Enter => {
                 enum EnterTarget {
                     Thread(crate::types::CommentThread),

@@ -207,7 +207,8 @@ impl SortKey {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SortDir {
     Asc,
     Desc,
@@ -225,6 +226,36 @@ impl SortDir {
         match self {
             SortDir::Asc => "↑",
             SortDir::Desc => "↓",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommentSortKey {
+    #[default]
+    Created,
+    Updated,
+    Path,
+    Unresolved,
+}
+
+impl CommentSortKey {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Created => Self::Updated,
+            Self::Updated => Self::Path,
+            Self::Path => Self::Unresolved,
+            Self::Unresolved => Self::Created,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Updated => "updated",
+            Self::Path => "path",
+            Self::Unresolved => "unresolved",
         }
     }
 }
@@ -299,6 +330,22 @@ mod file_sort_key_tests {
         assert_eq!(FileSortKey::Path.label(), "path");
         assert_eq!(FileSortKey::Changes.label(), "changes");
         assert_eq!(FileSortKey::Category.label(), "category");
+    }
+
+    #[test]
+    fn comment_sort_cycle_and_labels_cover_all_modes() {
+        use super::CommentSortKey;
+
+        assert_eq!(CommentSortKey::default(), CommentSortKey::Created);
+        assert_eq!(CommentSortKey::Created.next(), CommentSortKey::Updated);
+        assert_eq!(CommentSortKey::Updated.next(), CommentSortKey::Path);
+        assert_eq!(CommentSortKey::Path.next(), CommentSortKey::Unresolved);
+        assert_eq!(CommentSortKey::Unresolved.next(), CommentSortKey::Created);
+
+        assert_eq!(CommentSortKey::Created.label(), "created");
+        assert_eq!(CommentSortKey::Updated.label(), "updated");
+        assert_eq!(CommentSortKey::Path.label(), "path");
+        assert_eq!(CommentSortKey::Unresolved.label(), "unresolved");
     }
 
     #[test]

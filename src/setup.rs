@@ -34,6 +34,10 @@ ignore_whitespace = false
 hide_viewed = true
 hide_generated = false
 hide_resolved_comments = true
+# Comments popup sort: \"created\", \"updated\", \"path\", or \"unresolved\"
+# comments_sort = \"created\"
+# \"asc\" or \"desc\"
+# comments_sort_dir = \"asc\"
 # \"signal\" folds low-signal noise lines; \"normal\" shows all lines.
 density = \"signal\"
 # syntax_theme = \"base16-ocean.dark\"

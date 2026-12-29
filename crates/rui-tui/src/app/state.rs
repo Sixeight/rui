@@ -311,7 +311,7 @@ impl App {
         self.diff_scroll = self.diff_scroll.min(total.saturating_sub(visible));
     }
 
-    pub(super) fn reconcile_diff_scroll_after_draw(&mut self) -> bool {
+    pub(crate) fn reconcile_diff_scroll_after_draw(&mut self) -> bool {
         let before = (self.diff_cursor, self.diff_scroll);
         self.clamp_diff_scroll();
         before != (self.diff_cursor, self.diff_scroll)

@@ -546,6 +546,41 @@ impl App {
         self.cached_sbs_total.borrow_mut().insert(key, total);
     }
 
+    pub(crate) fn measured_markdown_block_lines(
+        &self,
+        text: &str,
+        content_width: usize,
+    ) -> Option<usize> {
+        let key = (hash_str(text), text.len(), content_width);
+        self.cached_markdown_block_lines
+            .borrow_mut()
+            .get(&key)
+            .copied()
+    }
+
+    pub(crate) fn last_measured_markdown_block_lines(&self, text: &str) -> Option<usize> {
+        let key = (hash_str(text), text.len());
+        self.cached_markdown_block_last_lines
+            .borrow_mut()
+            .get(&key)
+            .copied()
+    }
+
+    pub(crate) fn record_markdown_block_lines(
+        &self,
+        text: &str,
+        content_width: usize,
+        lines: usize,
+    ) {
+        let text_hash = hash_str(text);
+        self.cached_markdown_block_lines
+            .borrow_mut()
+            .insert((text_hash, text.len(), content_width), lines);
+        self.cached_markdown_block_last_lines
+            .borrow_mut()
+            .insert((text_hash, text.len()), lines);
+    }
+
     pub fn is_annotation_computing(&self, file_index: usize) -> bool {
         let key = self.annotation_key(file_index);
         self.annotation_computing.borrow().contains(&key)

@@ -1084,6 +1084,8 @@ pub struct App {
         RefCell<LruCache<FileSignalKey, Arc<Vec<Option<crate::pipeline::density::FileSignal>>>>>,
     cached_breadcrumbs: RefCell<LruCache<BreadcrumbKey, Arc<Vec<Option<String>>>>>,
     cached_sbs_total: RefCell<LruCache<SideBySideTotalKey, usize>>,
+    cached_markdown_block_lines: RefCell<LruCache<(u64, usize, usize), usize>>,
+    cached_markdown_block_last_lines: RefCell<LruCache<(u64, usize), usize>>,
     cached_diff_items: RefCell<Option<CachedDiffItems>>,
     session_user_colors: RefCell<HashMap<String, ratatui::style::Color>>,
     session_user_colors_key: RefCell<Option<(Rc<Vec<usize>>, usize)>>,

@@ -6,9 +6,9 @@ impl App {
     fn annotation_key(&self, file_index: usize) -> AnnotatedDiffKey {
         AnnotatedDiffKey {
             file_index,
-            file_version: self.file_version,
-            comments_version: self.comments_version,
-            ci_version: self.ci_version,
+            file_version: self.versions.files(),
+            comments_version: self.versions.comments(),
+            ci_version: self.versions.ci(),
             ignore_whitespace: self.diff_ignore_whitespace,
             show_comments: self.show_line_comments,
             hide_resolved: self.hide_resolved_comments,
@@ -47,9 +47,9 @@ impl App {
     ) -> Option<Arc<AnnotatedDiff>> {
         let key = AnnotatedDiffKey {
             file_index,
-            file_version: self.file_version,
-            comments_version: self.comments_version,
-            ci_version: self.ci_version,
+            file_version: self.versions.files(),
+            comments_version: self.versions.comments(),
+            ci_version: self.versions.ci(),
             ignore_whitespace,
             show_comments,
             hide_resolved,
@@ -72,9 +72,9 @@ impl App {
     ) {
         let key = AnnotatedDiffKey {
             file_index,
-            file_version: self.file_version,
-            comments_version: self.comments_version,
-            ci_version: self.ci_version,
+            file_version: self.versions.files(),
+            comments_version: self.versions.comments(),
+            ci_version: self.versions.ci(),
             ignore_whitespace,
             show_comments,
             hide_resolved,
@@ -87,7 +87,7 @@ impl App {
     pub fn get_cached_breadcrumbs(&self, file_index: usize) -> Option<Arc<Vec<Option<String>>>> {
         let key = BreadcrumbKey {
             file_index,
-            file_version: self.file_version,
+            file_version: self.versions.files(),
         };
         self.cached_breadcrumbs.borrow_mut().get(&key).cloned()
     }
@@ -98,10 +98,10 @@ impl App {
     /// touches the worktree, tree-sitter, or the annotation cache.
     pub(crate) fn definition_index(&self) -> Arc<DefinitionIndex> {
         let key = DefinitionIndexKey {
-            file_version: self.file_version,
+            file_version: self.versions.files(),
             ignore_whitespace: self.diff_ignore_whitespace,
         };
-        if let Some((cached_key, index)) = self.definition_index.borrow().as_ref()
+        if let Some((cached_key, index)) = self.code_nav.definition_index.borrow().as_ref()
             && *cached_key == key
         {
             return Arc::clone(index);
@@ -111,7 +111,7 @@ impl App {
             self.diff_files(),
             key.ignore_whitespace,
         ));
-        *self.definition_index.borrow_mut() = Some((key, Arc::clone(&index)));
+        *self.code_nav.definition_index.borrow_mut() = Some((key, Arc::clone(&index)));
         index
     }
 
@@ -155,7 +155,7 @@ impl App {
             self.cached_breadcrumbs.borrow_mut().insert(
                 BreadcrumbKey {
                     file_index,
-                    file_version: self.file_version,
+                    file_version: self.versions.files(),
                 },
                 Arc::clone(&breadcrumbs),
             );
@@ -221,7 +221,7 @@ impl App {
         let breadcrumbs = cached_breadcrumbs.unwrap_or_else(|| {
             let key = BreadcrumbKey {
                 file_index,
-                file_version: self.file_version,
+                file_version: self.versions.files(),
             };
             let breadcrumbs = Arc::new(computed_breadcrumbs);
             self.cached_breadcrumbs
@@ -244,8 +244,8 @@ impl App {
     ) -> Option<usize> {
         let key = UnifiedTotalKey {
             file_index,
-            file_version: self.file_version,
-            comments_version: self.comments_version,
+            file_version: self.versions.files(),
+            comments_version: self.versions.comments(),
             hide_resolved,
             show_comments,
             ignore_whitespace,
@@ -268,8 +268,8 @@ impl App {
     ) {
         let key = UnifiedTotalKey {
             file_index,
-            file_version: self.file_version,
-            comments_version: self.comments_version,
+            file_version: self.versions.files(),
+            comments_version: self.versions.comments(),
             hide_resolved,
             show_comments,
             ignore_whitespace,
@@ -284,7 +284,7 @@ impl App {
         ignore_whitespace: bool,
     ) -> Option<Arc<Vec<(usize, usize)>>> {
         let key = FileListCountsKey {
-            file_version: self.file_version,
+            file_version: self.versions.files(),
             ignore_whitespace,
         };
         self.cached_file_list_counts.borrow_mut().get(&key).cloned()
@@ -296,7 +296,7 @@ impl App {
         counts: Arc<Vec<(usize, usize)>>,
     ) {
         let key = FileListCountsKey {
-            file_version: self.file_version,
+            file_version: self.versions.files(),
             ignore_whitespace,
         };
         self.cached_file_list_counts
@@ -308,18 +308,18 @@ impl App {
         let cache = self.cached_has_whitespace_hunks.borrow();
         cache
             .as_ref()
-            .filter(|(version, _)| *version == self.file_version)
+            .filter(|(version, _)| *version == self.versions.files())
             .map(|(_, values)| Arc::clone(values))
     }
 
     pub fn set_cached_has_whitespace_hunks(&self, values: Arc<Vec<bool>>) {
-        *self.cached_has_whitespace_hunks.borrow_mut() = Some((self.file_version, values));
+        *self.cached_has_whitespace_hunks.borrow_mut() = Some((self.versions.files(), values));
     }
 
     /// Renames that hold across the whole diff, for the current whitespace mode.
     pub fn pr_substitutions(&self) -> Arc<crate::pipeline::substitution::PrSubstitutions> {
         let key = FileSignalKey {
-            file_version: self.file_version,
+            file_version: self.versions.files(),
             ignore_whitespace: self.diff_ignore_whitespace,
         };
         if let Some(cached) = &*self.cached_pr_substitutions.borrow()
@@ -360,7 +360,7 @@ impl App {
     /// Structural PR change map for the Conversation overview, cached per diff and whitespace mode.
     pub(crate) fn review_overview(&self) -> Arc<crate::review_overview::ReviewOverview> {
         let key = FileSignalKey {
-            file_version: self.file_version,
+            file_version: self.versions.files(),
             ignore_whitespace: self.diff_ignore_whitespace,
         };
         let edges = self.cached_import_edges();
@@ -428,7 +428,7 @@ impl App {
         {
             let cache = self.cached_control_context.borrow();
             if let Some(ref cached) = *cache
-                && cached.file_version == self.file_version
+                && cached.file_version == self.versions.files()
                 && cached.file_index == file_index
                 && cached.source_root.as_ref() == Some(&source_root)
                 && cached.path == file.path
@@ -468,7 +468,7 @@ impl App {
 
         let result = by_line.get(&line).cloned();
         *self.cached_control_context.borrow_mut() = Some(ControlContextCache {
-            file_version: self.file_version,
+            file_version: self.versions.files(),
             file_index,
             source_root: Some(source_root),
             path: file.path.clone(),
@@ -481,7 +481,7 @@ impl App {
     /// whitespace mode. Moved-code results arrive with a `file_version` bump.
     pub fn file_signal(&self, file_index: usize) -> crate::pipeline::density::FileSignal {
         let key = FileSignalKey {
-            file_version: self.file_version,
+            file_version: self.versions.files(),
             ignore_whitespace: self.diff_ignore_whitespace,
         };
         if let Some(signal) = self
@@ -629,7 +629,7 @@ impl App {
 
         let breadcrumb_key = BreadcrumbKey {
             file_index,
-            file_version: self.file_version,
+            file_version: self.versions.files(),
         };
         let cached_breadcrumbs = self
             .cached_breadcrumbs
@@ -732,9 +732,9 @@ mod tests {
     fn cached_file_highlights_track_every_annotation_input() {
         type Change = fn(&mut App);
         let dimensions: Vec<(&str, Change)> = vec![
-            ("file_version", |app| app.file_version += 1),
-            ("comments_version", |app| app.comments_version += 1),
-            ("ci_version", |app| app.ci_version += 1),
+            ("file_version", |app| app.versions.bump_files()),
+            ("comments_version", |app| app.versions.bump_comments()),
+            ("ci_version", |app| app.versions.bump_ci()),
             ("ignore_whitespace", |app| {
                 app.diff_ignore_whitespace = !app.diff_ignore_whitespace
             }),
@@ -846,7 +846,7 @@ mod tests {
         );
 
         // Changing file_version invalidates the cached value.
-        app.file_version += 1;
+        app.versions.bump_files();
         assert_eq!(
             app.get_cached_unified_total(0, false, true, false, 80, None),
             None
@@ -868,7 +868,7 @@ mod tests {
         let mut app = App::new_test(test_local_repo());
 
         app.set_cached_sbs_total_for_width(120, 40);
-        app.file_version += 1;
+        app.versions.bump_files();
 
         assert_eq!(app.cached_sbs_total_for_width(120), None);
     }
@@ -894,7 +894,7 @@ mod tests {
         app.set_cached_file_list_counts(true, counts);
         assert!(app.get_cached_file_list_counts(true).is_some());
 
-        app.file_version += 1;
+        app.versions.bump_files();
 
         assert!(app.get_cached_file_list_counts(true).is_none());
     }
@@ -908,7 +908,7 @@ mod tests {
         let cached = app.get_cached_has_whitespace_hunks().unwrap();
         assert!(Arc::ptr_eq(&cached, &values));
 
-        app.file_version += 1;
+        app.versions.bump_files();
         assert!(app.get_cached_has_whitespace_hunks().is_none());
     }
 
@@ -931,11 +931,11 @@ mod tests {
         assert!(!first.is_empty());
 
         app.diff_files[1].viewed = true;
-        app.file_version += 1;
+        app.versions.bump_files();
         assert!(Arc::ptr_eq(&first, &app.pr_substitutions()));
 
         app.diff_files.pop();
-        app.file_version += 1;
+        app.versions.bump_files();
         assert!(!Arc::ptr_eq(&first, &app.pr_substitutions()));
     }
 
@@ -961,7 +961,7 @@ mod tests {
             app.file_signal(0).is_low_signal(),
             "cached until the diff version changes"
         );
-        app.file_version += 1;
+        app.versions.bump_files();
         assert!(!app.file_signal(0).is_low_signal());
     }
 
@@ -1146,23 +1146,23 @@ mod tests {
         )];
         let first = app.get_or_compute_cached_annotation_bundle(0).unwrap();
         assert_eq!(&*first.1, &[Some("fn before".into())]);
-        app.comments_version += 1;
-        app.ci_version += 1;
+        app.versions.bump_comments();
+        app.versions.bump_ci();
         app.review.reviewing = true;
         app.adaptive_context = !app.adaptive_context;
         let changed = app.get_or_compute_cached_annotation_bundle(0).unwrap();
         assert!(!Arc::ptr_eq(&first.0, &changed.0));
         assert!(Arc::ptr_eq(&first.1, &changed.1));
         std::fs::write(&source, "fn after() {\n let value = 1;\n}\n").unwrap();
-        app.file_version += 1;
+        app.versions.bump_files();
         let refreshed = app.get_or_compute_cached_annotation_bundle(0).unwrap();
         assert_eq!(&*refreshed.1, &[Some("fn after".into())]);
         assert!(!Arc::ptr_eq(&changed.1, &refreshed.1));
         std::fs::remove_file(source).unwrap();
-        app.file_version += 1;
+        app.versions.bump_files();
         let missing = app.get_or_compute_cached_annotation_bundle(0).unwrap();
         assert!(missing.1.is_empty());
-        app.comments_version += 1;
+        app.versions.bump_comments();
         let empty_hit = app.get_or_compute_cached_annotation_bundle(0).unwrap();
         assert!(Arc::ptr_eq(&missing.1, &empty_hit.1));
     }
@@ -1190,7 +1190,7 @@ mod tests {
                 )];
                 let (_, breadcrumbs) = app.get_or_compute_cached_annotation_bundle(0).unwrap();
                 assert_eq!(breadcrumbs.is_empty(), empty);
-                app.comments_version += 1;
+                app.versions.bump_comments();
                 app.request_bg_annotation(0);
                 let req = app.drain_bg_annotation_queue().pop().unwrap();
                 let key = req.key.clone();
@@ -1228,21 +1228,21 @@ mod tests {
                     "modified",
                 )];
                 let (_, breadcrumb) = app.get_or_compute_cached_annotation_bundle(0).unwrap();
-                app.comments_version += 1;
+                app.versions.bump_comments();
                 let bc_key = BreadcrumbKey {
                     file_index: 0,
-                    file_version: app.file_version,
+                    file_version: app.versions.files(),
                 };
                 app.cached_breadcrumbs.borrow_mut().insert(
                     BreadcrumbKey {
                         file_index: 1,
-                        file_version: app.file_version,
+                        file_version: app.versions.files(),
                     },
                     Arc::new(Vec::new()),
                 );
-                let order = app.cached_breadcrumbs.borrow().order.clone();
+                let order = app.cached_breadcrumbs.borrow().order().clone();
                 app.request_bg_annotation(0);
-                assert!(app.cached_breadcrumbs.borrow().order == order);
+                assert!(app.cached_breadcrumbs.borrow().order() == &order);
                 let req = app.drain_bg_annotation_queue().pop().unwrap();
                 let key = req.key.clone();
                 let replacement = Arc::new(vec![Some("intervening".into())]);
@@ -1253,7 +1253,7 @@ mod tests {
                         .insert(bc_key.clone(), Arc::clone(&replacement));
                 }
                 if change == "version" {
-                    app.file_version += 1;
+                    app.versions.bump_files();
                 }
                 let handle = tokio::task::spawn_blocking(move || req.compute());
                 while !handle.is_finished() {
@@ -1299,7 +1299,7 @@ mod tests {
                 let first = app.get_or_compute_cached_annotation_bundle(0).unwrap();
                 let key = BreadcrumbKey {
                     file_index: 0,
-                    file_version: app.file_version,
+                    file_version: app.versions.files(),
                 };
                 app.cached_breadcrumbs.borrow_mut().remove(&key);
                 std::fs::write(&path, "fn after() {\n let value = 1;\n}\n").unwrap();
@@ -1496,9 +1496,9 @@ mod tests {
         }
 
         fn state_tag(app: &App) -> usize {
-            (app.file_version * 1_000_000)
-                + (app.comments_version * 10_000)
-                + (app.ci_version * 100)
+            (app.versions.files() * 1_000_000)
+                + (app.versions.comments() * 10_000)
+                + (app.versions.ci() * 100)
                 + (usize::from(app.diff_ignore_whitespace) << 4)
                 + (usize::from(app.show_line_comments) << 3)
                 + (usize::from(app.hide_resolved_comments) << 2)
@@ -1516,9 +1516,9 @@ mod tests {
                 let mut app = App::new_test(test_local_repo());
                 for step in steps {
                     match step {
-                        CacheStep::BumpFileVersion => app.file_version += 1,
-                        CacheStep::BumpCommentsVersion => app.comments_version += 1,
-                        CacheStep::BumpCiVersion => app.ci_version += 1,
+                        CacheStep::BumpFileVersion => app.versions.bump_files(),
+                        CacheStep::BumpCommentsVersion => app.versions.bump_comments(),
+                        CacheStep::BumpCiVersion => app.versions.bump_ci(),
                         CacheStep::ToggleWhitespace => {
                             app.diff_ignore_whitespace = !app.diff_ignore_whitespace;
                         }

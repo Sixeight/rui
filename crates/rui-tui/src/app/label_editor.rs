@@ -566,7 +566,7 @@ mod tests {
         press(&mut app, KeyCode::Char('?'));
 
         assert!(app.running);
-        assert!(!app.help_open);
+        assert!(!app.help.open);
         assert_eq!(app.label_editor().unwrap().search, "Q?");
     }
 }

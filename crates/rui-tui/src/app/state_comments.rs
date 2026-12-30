@@ -7,8 +7,8 @@ impl App {
             let cache = self.cached_diff_items.borrow();
             if let Some((fi, fv, cv, ref items)) = *cache
                 && fi == self.diff_file_index
-                && fv == self.file_version
-                && cv == self.comments_version
+                && fv == self.versions.files()
+                && cv == self.versions.comments()
             {
                 return Arc::clone(items);
             }
@@ -17,8 +17,8 @@ impl App {
         let items = Arc::new(self.compute_diff_item_walk());
         *self.cached_diff_items.borrow_mut() = Some((
             self.diff_file_index,
-            self.file_version,
-            self.comments_version,
+            self.versions.files(),
+            self.versions.comments(),
             Arc::clone(&items),
         ));
         items
@@ -82,8 +82,9 @@ impl App {
 
     pub(super) fn hunk_header_positions(&self) -> Vec<usize> {
         let mut positions: Vec<usize> = self
-            .hunk_header_cursor_map
+            .cursor_maps
             .borrow()
+            .hunk_header
             .keys()
             .copied()
             .collect();
@@ -525,7 +526,7 @@ mod tests {
             "@@ -1,3 +1,3 @@\n-a\n-b\n-c\n+d\n+e\n+f",
             "modified",
         )];
-        app.file_version += 1;
+        app.versions.bump_files();
 
         assert_ne!(before, app.diff_item_walk().len());
     }

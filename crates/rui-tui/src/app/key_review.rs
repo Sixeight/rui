@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 impl App {
     fn close_image_viewer(&mut self) {
-        let Some(url) = self.image_viewer_url.take() else {
+        let Some(url) = self.images.viewer_url.take() else {
             return;
         };
         let kitty_layout = self.image_picker_ref().and_then(|picker| {
@@ -13,7 +13,7 @@ impl App {
         let in_tmux = std::env::var("TERM").is_ok_and(|term| term.starts_with("tmux"))
             || std::env::var("TERM_PROGRAM").is_ok_and(|program| program == "tmux");
 
-        if let Some(ImageState::Loaded(image)) = self.image_cache.borrow_mut().get_mut(&url) {
+        if let Some(ImageState::Loaded(image)) = self.images.cache.borrow_mut().get_mut(&url) {
             image.release_all();
             if let Some(font_size) = kitty_layout {
                 // Prime Kitty's cache with normal font metrics before inline rendering resumes.
@@ -41,7 +41,7 @@ impl App {
     }
 
     pub(super) fn handle_key_review(&mut self, key: KeyEvent) {
-        if self.image_viewer_url.is_some() {
+        if self.images.viewer_url.is_some() {
             if key.code == KeyCode::Esc {
                 self.close_image_viewer();
             }
@@ -239,12 +239,12 @@ impl App {
             }
             KeyCode::Char('w') => {
                 self.diff_ignore_whitespace = !self.diff_ignore_whitespace;
-                self.comments_version += 1;
+                self.versions.bump_comments();
                 return;
             }
             KeyCode::Char('W') => {
                 self.show_whitespace = !self.show_whitespace;
-                self.comments_version += 1;
+                self.versions.bump_comments();
                 let msg = if self.show_whitespace {
                     "Trailing whitespace visible"
                 } else {
@@ -533,13 +533,13 @@ mod tests {
 
         app.handle_key_review(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
         assert!(app.list_action_popup);
-        assert!(!app.submit_popup);
+        assert!(!app.submit_state.open);
         assert!(app.available_list_actions().contains(&"Approve PR"));
         app.list_action_popup = false;
 
         app.handle_key_review(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
-        assert!(app.submit_popup);
-        assert_eq!(app.submit_event, ReviewEvent::Approve);
+        assert!(app.submit_state.open);
+        assert_eq!(app.submit_state.event, ReviewEvent::Approve);
     }
 
     #[test]
@@ -582,7 +582,7 @@ mod tests {
         app.diff_focus = DiffFocus::DiffContent;
         app.pr_panel_view = PrPanelView::Conversation;
         app.set_conv_media_map(vec![Some("https://example.com/pic.png".to_string())]);
-        app.image_cache.borrow_mut().insert(
+        app.images.cache.borrow_mut().insert(
             "https://example.com/pic.png".into(),
             ImageState::Loaded(Box::new(LoadedImage::new(image::DynamicImage::new_rgba8(
                 4, 4,
@@ -590,19 +590,19 @@ mod tests {
         );
 
         app.handle_key_review(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
-        assert!(app.image_viewer_url.is_none());
+        assert!(app.images.viewer_url.is_none());
 
         app.handle_key_review(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
         app.handle_key_review(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
         assert_eq!(
-            app.image_viewer_url.as_deref(),
+            app.images.viewer_url.as_deref(),
             Some("https://example.com/pic.png")
         );
-        app.image_viewer_url = None;
+        app.images.viewer_url = None;
 
         app.handle_key_review(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(
-            app.image_viewer_url.as_deref(),
+            app.images.viewer_url.as_deref(),
             Some("https://example.com/pic.png")
         );
     }
@@ -661,7 +661,7 @@ mod tests {
         app.pr_panel_view = PrPanelView::Conversation;
         app.diff_cursor = 2;
         app.handle_key_review(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(app.symbol_outline_open);
+        assert!(app.code_nav.symbol_outline_open);
     }
 
     #[test]
@@ -707,7 +707,7 @@ mod tests {
         app.diff_files[1].is_test = true;
         app.hide_viewed = true;
         app.collapsed_dirs.insert("domain/item".to_string());
-        app.collapsed_version += 1;
+        app.versions.bump_collapsed();
         app.diff_filter = DiffFilter::Impl;
         app.diff_focus = DiffFocus::DiffContent;
         app.pr_panel_view = PrPanelView::Conversation;
@@ -1017,7 +1017,7 @@ mod tests {
         app.handle_key_review(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
 
         assert!(!app.list_action_popup);
-        assert!(!app.submit_popup);
+        assert!(!app.submit_state.open);
     }
 
     #[test]
@@ -1203,7 +1203,7 @@ mod tests {
         app.handle_key_review(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
         app.handle_key_review(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
 
-        assert!(!app.ci_popup_open);
+        assert!(!app.ci_popup.open);
     }
 
     #[test]
@@ -1294,7 +1294,7 @@ mod tests {
     fn the_quit_prompt_is_drawn_above_the_help_overlay() {
         let mut app = review_test_app(ReviewState::Other);
         start_review_with_a_pending_comment(&mut app);
-        app.help_open = true;
+        app.help.open = true;
 
         app.handle_key(ctrl_c());
         let screen = draw_review_text(&app);
@@ -1325,9 +1325,9 @@ mod tests {
     #[test]
     fn the_quit_prompt_answers_even_over_an_open_overlay() {
         for open in [
-            |app: &mut App| app.comment_list_open = true,
-            |app: &mut App| app.help_open = true,
-            |app: &mut App| app.task_log_open = true,
+            |app: &mut App| app.comment_list.open = true,
+            |app: &mut App| app.help.open = true,
+            |app: &mut App| app.task_log.open = true,
         ] {
             let mut app = review_test_app(ReviewState::Other);
             start_review_with_a_pending_comment(&mut app);
@@ -1508,20 +1508,20 @@ mod tests {
             completed_at: None,
             conclusion: String::new(),
         }];
-        app.ci_annotation_scroll = 7;
-        app.discussion_list_h_scroll = 16;
+        app.ci_popup.annotation_scroll = 7;
+        app.comment_list.list_h_scroll = 16;
 
         app.handle_key_review(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
         app.handle_key_review(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
-        assert!(!app.ci_popup_open);
+        assert!(!app.ci_popup.open);
 
         app.handle_key_review(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
         app.handle_key_review(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
 
         assert_eq!(app.pr_panel_view, PrPanelView::None);
-        assert!(app.ci_popup_open);
-        assert_eq!(app.ci_annotation_scroll, 0);
-        assert_eq!(app.discussion_list_h_scroll, 0);
+        assert!(app.ci_popup.open);
+        assert_eq!(app.ci_popup.annotation_scroll, 0);
+        assert_eq!(app.comment_list.list_h_scroll, 0);
         assert!(!app.discussion_detail_focused());
     }
 
@@ -1532,44 +1532,44 @@ mod tests {
         app.handle_key_review(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
         app.handle_key_review(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
 
-        assert!(app.ci_popup_open);
+        assert!(app.ci_popup.open);
     }
 
     #[test]
     fn review_screen_t_and_vt_toggle_comment_list_popup() {
         let mut app = review_test_app(ReviewState::Other);
-        app.comment_list_scroll = 7;
+        app.comment_list.scroll = 7;
 
         app.handle_key_review(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
-        assert!(app.comment_list_open);
-        assert_eq!(app.comment_list_scroll, 0);
+        assert!(app.comment_list.open);
+        assert_eq!(app.comment_list.scroll, 0);
         assert!(!app.discussion_detail_focused());
 
         app.handle_key_review(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
-        assert!(!app.comment_list_open);
+        assert!(!app.comment_list.open);
 
-        app.comment_list_scroll = 5;
+        app.comment_list.scroll = 5;
         app.handle_key_review(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
         app.handle_key_review(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
-        assert!(app.comment_list_open);
-        assert_eq!(app.comment_list_scroll, 0);
+        assert!(app.comment_list.open);
+        assert_eq!(app.comment_list.scroll, 0);
         assert!(!app.discussion_detail_focused());
 
         app.handle_key_review(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
         app.handle_key_review(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE));
-        assert!(!app.comment_list_open);
+        assert!(!app.comment_list.open);
     }
 
     #[test]
     fn comment_list_shift_jk_scrolls_the_detail_pane() {
         let mut app = review_test_app(ReviewState::Other);
-        app.comment_list_open = true;
+        app.comment_list.open = true;
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('J'), KeyModifiers::NONE));
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('J'), KeyModifiers::NONE));
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('K'), KeyModifiers::NONE));
 
-        assert_eq!(app.comment_list_scroll, 1);
+        assert_eq!(app.comment_list.scroll, 1);
     }
 
     #[test]
@@ -1584,126 +1584,126 @@ mod tests {
                 })
                 .collect(),
         );
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         let last = app.all_comment_threads().len() - 1;
-        app.comment_list_scroll = 3;
+        app.comment_list.scroll = 3;
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-        let half_page = app.comment_list_index;
+        let half_page = app.comment_list.index;
         assert!(half_page > 0);
-        assert_eq!(app.comment_list_scroll, 0);
+        assert_eq!(app.comment_list.scroll, 0);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-        assert_eq!(app.comment_list_index, 0);
+        assert_eq!(app.comment_list.index, 0);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
-        assert!(app.comment_list_index >= half_page);
+        assert!(app.comment_list.index >= half_page);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
-        assert_eq!(app.comment_list_index, 0);
+        assert_eq!(app.comment_list.index, 0);
 
         for _ in 0..=last {
             app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
         }
-        assert_eq!(app.comment_list_index, last);
+        assert_eq!(app.comment_list.index, last);
     }
 
     #[test]
     fn comment_list_ctrl_keys_scroll_the_detail_by_pages() {
         let mut app = review_test_app(ReviewState::Other);
-        app.comment_list_open = true;
-        app.discussion_pane_focus = DiscussionPaneFocus::Detail;
+        app.comment_list.open = true;
+        app.comment_list.pane_focus = DiscussionPaneFocus::Detail;
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-        let half_page = app.comment_list_scroll;
+        let half_page = app.comment_list.scroll;
         assert!(half_page > 0);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-        assert_eq!(app.comment_list_scroll, 0);
+        assert_eq!(app.comment_list.scroll, 0);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
-        assert!(app.comment_list_scroll >= half_page);
+        assert!(app.comment_list.scroll >= half_page);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
-        assert_eq!(app.comment_list_scroll, 0);
+        assert_eq!(app.comment_list.scroll, 0);
     }
 
     #[test]
     fn comment_list_detail_focus_routes_jk_to_scroll() {
         let mut app = review_test_app(ReviewState::Other);
-        app.comment_list_open = true;
+        app.comment_list.open = true;
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
 
         assert!(app.discussion_detail_focused());
-        assert_eq!(app.comment_list_scroll, 1);
-        assert_eq!(app.comment_list_index, 0);
+        assert_eq!(app.comment_list.scroll, 1);
+        assert_eq!(app.comment_list.index, 0);
     }
 
     #[test]
     fn comment_list_detail_scroll_clamps_to_cached_max_scroll() {
         let mut app = review_test_app(ReviewState::Other);
-        app.comment_list_open = true;
-        app.discussion_pane_focus = DiscussionPaneFocus::Detail;
+        app.comment_list.open = true;
+        app.comment_list.pane_focus = DiscussionPaneFocus::Detail;
         app.set_comment_detail_max_scroll(0, 3);
-        app.comment_list_scroll = 2;
+        app.comment_list.scroll = 2;
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
-        assert_eq!(app.comment_list_scroll, 3);
+        assert_eq!(app.comment_list.scroll, 3);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
-        assert_eq!(app.comment_list_scroll, 3);
+        assert_eq!(app.comment_list.scroll, 3);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('J'), KeyModifiers::NONE));
-        assert_eq!(app.comment_list_scroll, 3);
+        assert_eq!(app.comment_list.scroll, 3);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-        assert_eq!(app.comment_list_scroll, 3);
+        assert_eq!(app.comment_list.scroll, 3);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
-        assert_eq!(app.comment_list_scroll, 3);
+        assert_eq!(app.comment_list.scroll, 3);
 
         // Moving up from the bottom immediately scrolls up by one.
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
-        assert_eq!(app.comment_list_scroll, 2);
+        assert_eq!(app.comment_list.scroll, 2);
 
         // If scroll was already beyond max_scroll (e.g. after resize), moving up clamps first.
-        app.comment_list_scroll = 10;
+        app.comment_list.scroll = 10;
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
-        assert_eq!(app.comment_list_scroll, 2);
+        assert_eq!(app.comment_list.scroll, 2);
 
-        app.comment_list_scroll = 10;
+        app.comment_list.scroll = 10;
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('K'), KeyModifiers::NONE));
-        assert_eq!(app.comment_list_scroll, 2);
+        assert_eq!(app.comment_list.scroll, 2);
     }
 
     #[test]
     fn comment_list_shift_j_clamps_to_cached_max_scroll_when_list_focused() {
         let mut app = review_test_app(ReviewState::Other);
-        app.comment_list_open = true;
-        app.discussion_pane_focus = DiscussionPaneFocus::List;
+        app.comment_list.open = true;
+        app.comment_list.pane_focus = DiscussionPaneFocus::List;
         app.set_comment_detail_max_scroll(0, 1);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('J'), KeyModifiers::NONE));
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('J'), KeyModifiers::NONE));
-        assert_eq!(app.comment_list_scroll, 1);
+        assert_eq!(app.comment_list.scroll, 1);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('K'), KeyModifiers::NONE));
-        assert_eq!(app.comment_list_scroll, 0);
+        assert_eq!(app.comment_list.scroll, 0);
     }
 
     #[test]
     fn comment_list_arrow_keys_scroll_the_thread_list_horizontally() {
         let mut app = review_test_app(ReviewState::Other);
-        app.comment_list_open = true;
+        app.comment_list.open = true;
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.discussion_list_h_scroll, 8);
+        assert_eq!(app.comment_list.list_h_scroll, 8);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-        assert_eq!(app.discussion_list_h_scroll, 0);
+        assert_eq!(app.comment_list.list_h_scroll, 0);
     }
 
     #[test]
@@ -1749,7 +1749,7 @@ mod tests {
     #[test]
     fn comment_list_r_starts_reply() {
         let mut app = review_test_app(ReviewState::Other);
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         app.diff_comments = std::sync::Arc::new(std::collections::HashMap::from([(
             "src/main.rs".into(),
             vec![crate::types::CommentThread {
@@ -1782,7 +1782,7 @@ mod tests {
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
 
         assert!(app.comment_editing);
-        assert!(!app.comment_list_open);
+        assert!(!app.comment_list.open);
         assert_eq!(app.comment_target, CommentTarget::Reply { comment_id: 21 });
     }
 
@@ -1801,7 +1801,7 @@ mod tests {
     #[test]
     fn comment_list_e_resolves_selected_thread() {
         let mut app = review_test_app(ReviewState::Other);
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         app.diff_comments = std::sync::Arc::new(std::collections::HashMap::from([(
             "src/main.rs".into(),
             vec![crate::types::CommentThread {
@@ -1846,7 +1846,7 @@ mod tests {
     #[test]
     fn comment_list_gg_and_upper_g_jump_to_ends() {
         let mut app = review_test_app(ReviewState::Other);
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         let thread = |path: &str| crate::types::CommentThread {
             node_id: path.into(),
             path: path.into(),
@@ -1861,16 +1861,16 @@ mod tests {
             "src".into(),
             vec![thread("a.rs"), thread("b.rs"), thread("c.rs")],
         )]));
-        app.comment_list_index = 1;
-        app.comment_list_scroll = 4;
+        app.comment_list.index = 1;
+        app.comment_list.scroll = 4;
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
-        assert_eq!(app.comment_list_index, 0);
-        assert_eq!(app.comment_list_scroll, 0);
+        assert_eq!(app.comment_list.index, 0);
+        assert_eq!(app.comment_list.scroll, 0);
 
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE));
-        assert_eq!(app.comment_list_index, 2);
+        assert_eq!(app.comment_list.index, 2);
     }
 
     #[test]
@@ -2079,8 +2079,8 @@ mod tests {
             path.into(),
             vec![comment_thread(path, line)],
         )]));
-        app.comment_list_open = true;
-        app.comment_list_index = 0;
+        app.comment_list.open = true;
+        app.comment_list.index = 0;
     }
 
     #[test]
@@ -2122,7 +2122,7 @@ mod tests {
 
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
-        assert!(!app.comment_list_open);
+        assert!(!app.comment_list.open);
         assert_eq!(
             app.diff_file_index, 0,
             "commit slice index, not the full PR list"
@@ -2147,7 +2147,7 @@ mod tests {
 
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
-        assert!(!app.comment_list_open);
+        assert!(!app.comment_list.open);
         assert_eq!(app.diff_file_index, 0);
         assert_eq!(app.diff_cursor, 4);
         assert_eq!(app.diff_scroll, 2);
@@ -2167,7 +2167,7 @@ mod tests {
 
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
-        assert!(!app.comment_list_open);
+        assert!(!app.comment_list.open);
         assert_eq!(app.diff_file_index, 1);
         assert_eq!(app.diff_cursor, 0);
         assert_eq!(app.diff_scroll, 0);

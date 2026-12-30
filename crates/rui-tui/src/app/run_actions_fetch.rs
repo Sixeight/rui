@@ -15,7 +15,7 @@ impl App {
         }
         self.commit_diff_files = None;
         self.commit_moved_code = None;
-        self.file_version += 1;
+        self.versions.bump_files();
         self.diff_file_index = 0;
         self.reset_diff_scroll();
 
@@ -168,7 +168,7 @@ impl App {
             return;
         };
         let expected_pr_key = self.current_pr_key();
-        let expected_file_version = self.file_version;
+        let expected_file_version = self.versions.files();
         let commits = self.pr_commits.clone();
         let base_sha = self.base_sha.clone().unwrap_or_default();
         let head_sha = self.review.head_sha.clone().unwrap_or_default();
@@ -254,15 +254,15 @@ impl App {
             tracing::info!(operation = "fetch_diff", cache = "hit", "cache_lookup");
             self.diff_files = cached.files.clone();
             self.moved_code = cached.moved_code.clone();
-            self.file_version += 1;
+            self.versions.bump_files();
             if cached.comments_loaded {
                 self.diff_comments = cached.comments.clone();
                 needs_comment_reindex = true;
-                self.comments_version += 1;
+                self.versions.bump_comments();
                 self.pr_comments = cached.pr_comments.clone();
                 self.comments_loaded = true;
                 self.ci_annotation_map = cached.ci_annotation_map.clone();
-                self.ci_version = self.ci_version.wrapping_add(1);
+                self.versions.bump_ci();
                 if !cached.head_sha.is_empty() {
                     self.review.head_sha = Some(cached.head_sha.clone());
                 }
@@ -543,7 +543,7 @@ impl App {
             self.diff_loading = true;
             self.comments_loaded = false;
             self.diff_files.clear();
-            self.file_version += 1;
+            self.versions.bump_files();
             self.clear_error_message();
             self.diff_focus = if self.review_sidebar_open {
                 DiffFocus::FileList

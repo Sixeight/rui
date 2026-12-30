@@ -18,16 +18,17 @@ impl App {
     }
 
     pub(super) fn open_moved_comparison(&mut self) {
-        let current = self
-            .diff_line_cursor_map
-            .borrow()
-            .iter()
-            .find_map(|(&diff_idx, &cursor)| {
-                (cursor == self.diff_cursor).then_some(MovedJumpTarget {
-                    file_index: self.diff_file_index,
-                    diff_idx,
-                })
-            });
+        let current =
+            self.cursor_maps
+                .borrow()
+                .diff_lines
+                .iter()
+                .find_map(|(&diff_idx, &cursor)| {
+                    (cursor == self.diff_cursor).then_some(MovedJumpTarget {
+                        file_index: self.diff_file_index,
+                        diff_idx,
+                    })
+                });
         let fallback = self.moved_target_at_cursor(self.diff_cursor);
         self.moved_comparison = current
             .and_then(|target| {

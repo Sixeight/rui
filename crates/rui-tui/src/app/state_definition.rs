@@ -29,9 +29,9 @@ impl App {
             self.set_flash_message("No definition in this diff".to_string());
             return;
         }
-        self.definition_selector_items = candidates;
-        self.definition_selector_index = 0;
-        self.definition_selector_open = true;
+        self.code_nav.definition_selector_items = candidates;
+        self.code_nav.definition_selector_index = 0;
+        self.code_nav.definition_selector_open = true;
     }
 
     /// `gd` — jump to a definition of a symbol on the cursor line.
@@ -57,15 +57,15 @@ impl App {
             [single] => match single.target {
                 DefinitionTarget::Diff(target) => self.jump_to_diff_target(target),
                 DefinitionTarget::Workspace { .. } => {
-                    self.definition_selector_items = candidates;
-                    self.definition_selector_index = 0;
-                    self.definition_selector_open = true;
+                    self.code_nav.definition_selector_items = candidates;
+                    self.code_nav.definition_selector_index = 0;
+                    self.code_nav.definition_selector_open = true;
                 }
             },
             _ => {
-                self.definition_selector_items = candidates;
-                self.definition_selector_index = 0;
-                self.definition_selector_open = true;
+                self.code_nav.definition_selector_items = candidates;
+                self.code_nav.definition_selector_index = 0;
+                self.code_nav.definition_selector_open = true;
             }
         }
     }
@@ -336,8 +336,9 @@ impl App {
     }
 
     pub(super) fn nearest_rendered_cursor(&self, diff_idx: usize) -> Option<usize> {
-        self.diff_line_cursor_map
+        self.cursor_maps
             .borrow()
+            .diff_lines
             .iter()
             .filter(|(idx, _)| idx.abs_diff(diff_idx) <= MAX_FOLD_FALLBACK_DISTANCE)
             .min_by_key(|(idx, _)| idx.abs_diff(diff_idx))
@@ -345,9 +346,11 @@ impl App {
     }
 
     pub(super) fn handle_definition_selector_key(&mut self, key: KeyEvent) -> bool {
-        let len = self.definition_selector_items.len();
-        if let Some(index) = self.popup_list_target(key, self.definition_selector_index, len) {
-            self.definition_selector_index = index;
+        let len = self.code_nav.definition_selector_items.len();
+        if let Some(index) =
+            self.popup_list_target(key, self.code_nav.definition_selector_index, len)
+        {
+            self.code_nav.definition_selector_index = index;
             return true;
         }
         match key.code {
@@ -356,8 +359,9 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Char('l') => {
                 let target = self
+                    .code_nav
                     .definition_selector_items
-                    .get(self.definition_selector_index)
+                    .get(self.code_nav.definition_selector_index)
                     .map(|item| item.target.clone());
                 self.close_definition_selector();
                 match target {
@@ -383,9 +387,9 @@ impl App {
     }
 
     fn close_definition_selector(&mut self) {
-        self.definition_selector_open = false;
-        self.definition_selector_items.clear();
-        self.definition_selector_index = 0;
+        self.code_nav.definition_selector_open = false;
+        self.code_nav.definition_selector_items.clear();
+        self.code_nav.definition_selector_index = 0;
     }
 }
 
@@ -434,7 +438,7 @@ mod tests {
         app.goto_definition_at_cursor();
 
         assert_eq!(app.diff_cursor, 1);
-        assert!(!app.definition_selector_open);
+        assert!(!app.code_nav.definition_selector_open);
         assert_eq!(app.jump_list.last(), Some(&(0, 4)));
     }
 
@@ -465,7 +469,7 @@ mod tests {
             "@@ -1,1 +1,1 @@\n fn different() {}\n",
             "modified",
         )];
-        app.file_version += 1;
+        app.versions.bump_files();
 
         let index = app.definition_index();
         assert!(index.contains_key("different"));
@@ -495,16 +499,16 @@ mod tests {
 
         app.goto_definition_at_cursor();
 
-        assert!(app.definition_selector_open);
-        assert_eq!(app.definition_selector_items.len(), 2);
+        assert!(app.code_nav.definition_selector_open);
+        assert_eq!(app.code_nav.definition_selector_items.len(), 2);
         assert!(
             matches!(
-                app.definition_selector_items[0].target,
+                app.code_nav.definition_selector_items[0].target,
                 DefinitionTarget::Diff(t) if t.file_index == 0
             ),
             "the file being read comes first"
         );
-        assert_eq!(app.definition_selector_items[0].symbol, "target");
+        assert_eq!(app.code_nav.definition_selector_items[0].symbol, "target");
     }
 
     #[test]
@@ -546,16 +550,16 @@ mod tests {
 
         app.goto_definition_at_cursor();
 
-        assert!(app.definition_selector_open);
-        assert_eq!(app.definition_selector_items.len(), 1);
+        assert!(app.code_nav.definition_selector_open);
+        assert_eq!(app.code_nav.definition_selector_items.len(), 1);
         assert_eq!(
-            app.definition_selector_items[0].target,
+            app.code_nav.definition_selector_items[0].target,
             DefinitionTarget::Workspace {
                 path: "src/helper.rs".to_string(),
                 line: 1,
             }
         );
-        let preview = app.definition_code_preview(&app.definition_selector_items[0], 3);
+        let preview = app.definition_code_preview(&app.code_nav.definition_selector_items[0], 3);
         assert!(
             preview
                 .iter()
@@ -570,8 +574,8 @@ mod tests {
 
         app.peek_definition_at_cursor();
 
-        assert!(app.definition_selector_open);
-        assert_eq!(app.definition_selector_items.len(), 1);
+        assert!(app.code_nav.definition_selector_open);
+        assert_eq!(app.code_nav.definition_selector_items.len(), 1);
         assert_eq!(app.diff_cursor, 4);
         assert!(app.jump_list.is_empty());
     }
@@ -589,7 +593,7 @@ mod tests {
         app.goto_definition_at_cursor();
 
         assert_eq!(app.diff_cursor, 4);
-        assert!(!app.definition_selector_open);
+        assert!(!app.code_nav.definition_selector_open);
         assert!(app.flash_message.is_some());
     }
 
@@ -693,14 +697,14 @@ mod tests {
                     .collect(),
             );
             app.set_diff_line_cursor_map(HashMap::from([(1, 1), (cursor, cursor)]));
-            app.definition_selector_open = false;
+            app.code_nav.definition_selector_open = false;
             app.goto_definition_at_cursor();
             assert_eq!(
                 app.diff_cursor, cursor,
                 "line {line} must not jump to free fn target()"
             );
             assert!(
-                !app.definition_selector_open,
+                !app.code_nav.definition_selector_open,
                 "line {line} must not open picker for free fn target()"
             );
         }
@@ -711,7 +715,7 @@ mod tests {
             "@@ -0,0 +1,1 @@\n+    cross_lang();\n",
             "modified",
         );
-        app.file_version += 1;
+        app.versions.bump_files();
         app.diff_cursor = 1;
         app.set_cursor_comment_targets(vec![
             CommentTarget::None,
@@ -726,7 +730,7 @@ mod tests {
         app.set_diff_line_cursor_map(HashMap::from([(1, 1)]));
         app.goto_definition_at_cursor();
         assert_eq!(app.diff_file_index, 0);
-        assert!(!app.definition_selector_open);
+        assert!(!app.code_nav.definition_selector_open);
     }
 
     #[test]
@@ -777,7 +781,7 @@ mod tests {
         app.goto_definition_at_cursor();
 
         assert!(
-            !app.definition_selector_open,
+            !app.code_nav.definition_selector_open,
             "should jump uniquely to Foo::build"
         );
         assert_eq!(app.diff_file_index, 0);
@@ -872,7 +876,7 @@ impl Bar {
         app.set_diff_line_cursor_map(HashMap::from([(1, 1), (4, 4)]));
         app.goto_definition_at_cursor();
         assert_eq!(app.diff_cursor, 4);
-        assert!(!app.definition_selector_open);
+        assert!(!app.code_nav.definition_selector_open);
 
         // Cursor on `let _ = Foo::make();` (line 5): workspace lookup should find
         // `Foo` + `Foo::make` in `src/foo.rs`, and must NOT include `Bar::make` from `src/bar.rs`.
@@ -896,14 +900,16 @@ impl Bar {
         );
         app.set_diff_line_cursor_map(HashMap::from([(5, 5)]));
         app.goto_definition_at_cursor();
-        assert!(app.definition_selector_open);
+        assert!(app.code_nav.definition_selector_open);
         assert!(
-            app.definition_selector_items
+            app.code_nav
+                .definition_selector_items
                 .iter()
                 .any(|item| item.path == "src/foo.rs" && item.symbol == "make")
         );
         assert!(
-            !app.definition_selector_items
+            !app.code_nav
+                .definition_selector_items
                 .iter()
                 .any(|item| item.path == "src/bar.rs"),
             "Bar::make must be filtered out when looking up Foo::make"

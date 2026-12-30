@@ -92,7 +92,7 @@ impl App {
             &self.local_repo.repo,
             &self.pr_groups,
         );
-        self.pr_version = self.pr_version.wrapping_add(1);
+        self.versions.bump_prs();
         if matches!(self.screen, Screen::List) {
             self.clamp_selection();
         }
@@ -468,7 +468,7 @@ mod tests {
             key(&mut app, KeyCode::Char(character));
         }
         assert!(app.running);
-        assert!(!app.help_open);
+        assert!(!app.help.open);
         textarea_set(&mut app.section_popup.as_mut().unwrap().input, "Devices");
         key(&mut app, KeyCode::Enter);
         assert!(app.section_popup.as_ref().unwrap().error.is_some());
@@ -515,7 +515,7 @@ mod tests {
             key(&mut app, KeyCode::Char(code));
         }
         assert!(!app.close_confirm);
-        assert!(!app.merge_popup);
+        assert!(!app.merge_state.open);
         assert!(!app.draft_confirm);
         assert!(app.pending_action.is_none());
         assert_eq!(app.pr_groups.group_of(3), Some("Devices"));
@@ -770,7 +770,7 @@ mod tests {
         assert!(std::rc::Rc::ptr_eq(&initial, &after_k));
 
         app.pr_groups.toggle_collapsed("Review");
-        app.pr_version = app.pr_version.wrapping_add(1);
+        app.versions.bump_prs();
         let after_fold = app.pr_list_rows();
         assert!(!std::rc::Rc::ptr_eq(&initial, &after_fold));
     }

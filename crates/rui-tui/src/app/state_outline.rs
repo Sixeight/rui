@@ -7,7 +7,7 @@ const MAX_SYMBOL_OUTLINE_ITEMS: usize = 400;
 impl App {
     /// Open the symbol-level view for the current diff.
     pub(super) fn open_symbol_outline(&mut self) {
-        self.symbol_outline_search.cancel();
+        self.code_nav.symbol_outline_search.cancel();
         let mut items =
             crate::definition::build_symbol_outline(self.diff_files(), self.diff_ignore_whitespace);
         let found = items.len();
@@ -32,14 +32,20 @@ impl App {
             return;
         }
 
-        self.symbol_outline_items = items;
-        self.symbol_outline_index = 0;
-        self.symbol_outline_open = true;
+        self.code_nav.symbol_outline_items = items;
+        self.code_nav.symbol_outline_index = 0;
+        self.code_nav.symbol_outline_open = true;
     }
 
     pub(crate) fn symbol_outline_matching_indices(&self) -> Vec<usize> {
-        let query = self.symbol_outline_search.query().trim().to_lowercase();
-        self.symbol_outline_items
+        let query = self
+            .code_nav
+            .symbol_outline_search
+            .query()
+            .trim()
+            .to_lowercase();
+        self.code_nav
+            .symbol_outline_items
             .iter()
             .enumerate()
             .filter(|(_, item)| {
@@ -61,47 +67,51 @@ impl App {
     }
 
     pub(super) fn handle_symbol_outline_key(&mut self, key: KeyEvent) -> bool {
-        if self.symbol_outline_search.editing {
+        if self.code_nav.symbol_outline_search.editing {
             return self.handle_symbol_outline_search_key(key);
         }
 
         let matching = self.symbol_outline_matching_indices();
         let len = matching.len();
-        if let Some(index) = self.popup_list_target(key, self.symbol_outline_index, len) {
-            self.symbol_outline_index = index;
+        if let Some(index) = self.popup_list_target(key, self.code_nav.symbol_outline_index, len) {
+            self.code_nav.symbol_outline_index = index;
             return true;
         }
         match key.code {
             KeyCode::Esc => {
-                if self.symbol_outline_search.query().is_empty() {
+                if self.code_nav.symbol_outline_search.query().is_empty() {
                     self.close_symbol_outline();
                 } else {
-                    self.symbol_outline_search.cancel();
-                    self.symbol_outline_index = 0;
+                    self.code_nav.symbol_outline_search.cancel();
+                    self.code_nav.symbol_outline_index = 0;
                 }
             }
             KeyCode::Char('q') => {
                 self.close_symbol_outline();
             }
             KeyCode::Char('/') => {
-                self.symbol_outline_search.start_editing();
-                self.symbol_outline_index = 0;
+                self.code_nav.symbol_outline_search.start_editing();
+                self.code_nav.symbol_outline_index = 0;
                 self.flash_message = None;
             }
             KeyCode::Enter | KeyCode::Char('l') => {
-                let Some(&item_index) = matching.get(self.symbol_outline_index) else {
+                let Some(&item_index) = matching.get(self.code_nav.symbol_outline_index) else {
                     self.set_flash_message("No matching symbols".to_string());
                     return true;
                 };
-                let symbol = self.symbol_outline_items.get(item_index).map(|item| {
-                    (
-                        item.name.clone(),
-                        MovedJumpTarget {
-                            file_index: item.file_index,
-                            diff_idx: item.diff_idx,
-                        },
-                    )
-                });
+                let symbol = self
+                    .code_nav
+                    .symbol_outline_items
+                    .get(item_index)
+                    .map(|item| {
+                        (
+                            item.name.clone(),
+                            MovedJumpTarget {
+                                file_index: item.file_index,
+                                diff_idx: item.diff_idx,
+                            },
+                        )
+                    });
                 self.close_symbol_outline();
                 if let Some((symbol, target)) = symbol {
                     self.diff_focus = DiffFocus::DiffContent;
@@ -128,16 +138,16 @@ impl App {
     fn handle_symbol_outline_search_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Esc => {
-                self.symbol_outline_search.cancel();
-                self.symbol_outline_index = 0;
+                self.code_nav.symbol_outline_search.cancel();
+                self.code_nav.symbol_outline_index = 0;
             }
             KeyCode::Enter => {
-                self.symbol_outline_search.stop_editing();
-                self.symbol_outline_index = 0;
+                self.code_nav.symbol_outline_search.stop_editing();
+                self.code_nav.symbol_outline_index = 0;
             }
             _ => {
-                self.symbol_outline_search.text.input(key);
-                self.symbol_outline_index = 0;
+                self.code_nav.symbol_outline_search.text.input(key);
+                self.code_nav.symbol_outline_index = 0;
                 self.flash_message = None;
             }
         }
@@ -146,10 +156,10 @@ impl App {
 
     fn close_symbol_outline(&mut self) {
         self.clear_pending_prefix();
-        self.symbol_outline_open = false;
-        self.symbol_outline_items.clear();
-        self.symbol_outline_index = 0;
-        self.symbol_outline_search.cancel();
+        self.code_nav.symbol_outline_open = false;
+        self.code_nav.symbol_outline_items.clear();
+        self.code_nav.symbol_outline_index = 0;
+        self.code_nav.symbol_outline_search.cancel();
     }
 }
 
@@ -163,9 +173,9 @@ impl App {
         items: Vec<crate::definition::SymbolOutline>,
     ) {
         self.diff_files = diff_files;
-        self.symbol_outline_items = items;
-        self.symbol_outline_open = true;
-        self.symbol_outline_index = 0;
+        self.code_nav.symbol_outline_items = items;
+        self.code_nav.symbol_outline_open = true;
+        self.code_nav.symbol_outline_index = 0;
     }
 }
 
@@ -202,10 +212,10 @@ mod tests {
 
         app.open_symbol_outline();
 
-        assert!(app.symbol_outline_open);
-        assert_eq!(app.symbol_outline_items.len(), 2);
-        assert_eq!(app.symbol_outline_items[0].name, "helper");
-        assert_eq!(app.symbol_outline_items[0].fan_in, 1);
+        assert!(app.code_nav.symbol_outline_open);
+        assert_eq!(app.code_nav.symbol_outline_items.len(), 2);
+        assert_eq!(app.code_nav.symbol_outline_items[0].name, "helper");
+        assert_eq!(app.code_nav.symbol_outline_items[0].fan_in, 1);
     }
 
     #[test]
@@ -224,7 +234,7 @@ mod tests {
             KeyCode::Enter,
             crossterm::event::KeyModifiers::NONE,
         )));
-        assert!(!app.symbol_outline_open);
+        assert!(!app.code_nav.symbol_outline_open);
         assert_eq!(app.diff_focus, DiffFocus::DiffContent);
         assert_eq!(app.diff_cursor, 2);
         assert_eq!(app.diff_search.query(), "helper");
@@ -234,8 +244,8 @@ mod tests {
     #[test]
     fn symbol_outline_uses_standard_list_navigation_keys() {
         let mut app = test_app();
-        app.symbol_outline_open = true;
-        app.symbol_outline_items = (0..25)
+        app.code_nav.symbol_outline_open = true;
+        app.code_nav.symbol_outline_items = (0..25)
             .map(|index| crate::definition::SymbolOutline {
                 file_index: 0,
                 diff_idx: index,
@@ -246,7 +256,7 @@ mod tests {
                 fan_in: 0,
             })
             .collect();
-        app.symbol_outline_index = 12;
+        app.code_nav.symbol_outline_index = 12;
 
         assert!(
             app.handle_symbol_outline_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE,))
@@ -255,7 +265,7 @@ mod tests {
         assert!(
             app.handle_symbol_outline_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE,))
         );
-        assert_eq!(app.symbol_outline_index, 0);
+        assert_eq!(app.code_nav.symbol_outline_index, 0);
         assert_eq!(app.pending_prefix, None);
 
         assert!(
@@ -263,37 +273,37 @@ mod tests {
                 KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL,)
             )
         );
-        assert!(app.symbol_outline_index > 0);
+        assert!(app.code_nav.symbol_outline_index > 0);
         assert!(
             app.handle_symbol_outline_key(
                 KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL,)
             )
         );
-        assert_eq!(app.symbol_outline_index, 0);
+        assert_eq!(app.code_nav.symbol_outline_index, 0);
 
         assert!(
             app.handle_symbol_outline_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE,))
         );
-        assert_eq!(app.symbol_outline_index, 24);
+        assert_eq!(app.code_nav.symbol_outline_index, 24);
         assert!(
             app.handle_symbol_outline_key(
                 KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL,)
             )
         );
-        assert!(app.symbol_outline_index < 24);
+        assert!(app.code_nav.symbol_outline_index < 24);
         assert!(
             app.handle_symbol_outline_key(
                 KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL,)
             )
         );
-        assert_eq!(app.symbol_outline_index, 24);
+        assert_eq!(app.code_nav.symbol_outline_index, 24);
     }
 
     #[test]
     fn symbol_outline_search_filters_results_before_navigation_and_jump() {
         let mut app = test_app();
-        app.symbol_outline_open = true;
-        app.symbol_outline_items = vec![
+        app.code_nav.symbol_outline_open = true;
+        app.code_nav.symbol_outline_items = vec![
             crate::definition::SymbolOutline {
                 file_index: 0,
                 diff_idx: 1,
@@ -333,24 +343,24 @@ mod tests {
         }
 
         assert_eq!(app.symbol_outline_matching_indices(), vec![1]);
-        assert_eq!(app.symbol_outline_index, 0);
+        assert_eq!(app.code_nav.symbol_outline_index, 0);
 
         assert!(app.handle_symbol_outline_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE,)));
-        assert!(!app.symbol_outline_search.editing);
-        assert_eq!(app.symbol_outline_search.query(), "caller");
-        assert!(app.symbol_outline_open);
+        assert!(!app.code_nav.symbol_outline_search.editing);
+        assert_eq!(app.code_nav.symbol_outline_search.query(), "caller");
+        assert!(app.code_nav.symbol_outline_open);
 
         app.set_diff_line_cursor_map(HashMap::from([(4, 4)]));
         assert!(app.handle_symbol_outline_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE,)));
-        assert!(!app.symbol_outline_open);
+        assert!(!app.code_nav.symbol_outline_open);
         assert_eq!(app.diff_cursor, 4);
     }
 
     #[test]
     fn symbol_outline_search_escape_clears_query_before_closing() {
         let mut app = test_app();
-        app.symbol_outline_open = true;
-        app.symbol_outline_items = vec![crate::definition::SymbolOutline {
+        app.code_nav.symbol_outline_open = true;
+        app.code_nav.symbol_outline_items = vec![crate::definition::SymbolOutline {
             file_index: 0,
             diff_idx: 1,
             new_line: 1,
@@ -365,11 +375,11 @@ mod tests {
         app.handle_symbol_outline_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
         assert!(app.handle_symbol_outline_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE,)));
-        assert!(app.symbol_outline_open);
-        assert!(app.symbol_outline_search.query().is_empty());
+        assert!(app.code_nav.symbol_outline_open);
+        assert!(app.code_nav.symbol_outline_search.query().is_empty());
 
         assert!(app.handle_symbol_outline_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE,)));
-        assert!(!app.symbol_outline_open);
+        assert!(!app.code_nav.symbol_outline_open);
     }
 
     #[test]
@@ -383,7 +393,7 @@ mod tests {
 
         app.open_symbol_outline();
 
-        assert!(!app.symbol_outline_open);
+        assert!(!app.code_nav.symbol_outline_open);
         assert_eq!(
             app.flash_message(),
             Some(
@@ -403,7 +413,7 @@ mod tests {
 
         app.open_symbol_outline();
 
-        assert!(!app.symbol_outline_open);
+        assert!(!app.code_nav.symbol_outline_open);
         assert_eq!(
             app.flash_message(),
             Some("No review-relevant symbols in this diff")

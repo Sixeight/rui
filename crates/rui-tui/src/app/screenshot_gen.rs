@@ -756,7 +756,7 @@ fn build_list_app() -> App {
     groups.assign(419, Some("Release v1.4")).unwrap();
     groups.assign(421, Some("Later")).unwrap();
     app.pr_groups = groups;
-    app.pr_version += 1;
+    app.versions.bump_prs();
     app.selected_index = 0;
     app
 }
@@ -786,8 +786,8 @@ fn build_review_app(diff_view_mode: DiffViewMode, show_which_key: bool) -> App {
         in_reply_to: None,
     }];
     app.diff_cursor = 14;
-    app.file_version += 1;
-    app.comments_version += 1;
+    app.versions.bump_files();
+    app.versions.bump_comments();
     if show_which_key {
         app.pending_prefix = Some(PendingPrefix::Jump);
         app.reveal_pending_prefix_now();

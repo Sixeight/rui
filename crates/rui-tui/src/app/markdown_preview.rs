@@ -60,8 +60,8 @@ impl App {
             self.markdown_details_toggled.insert(key);
         }
         *self.markdown_preview_lines_cache.borrow_mut() = None;
-        self.comment_detail_max_scroll_index.set(usize::MAX);
-        self.comments_version += 1;
+        self.comment_list.detail_max_scroll_index.set(usize::MAX);
+        self.versions.bump_comments();
     }
 
     pub(crate) fn clear_markdown_details_popup_rows(&self) {
@@ -93,10 +93,11 @@ impl App {
         if !self.markdown_details_popup_has_rows() {
             return false;
         }
-        self.comment_list_scroll = self
-            .comment_list_scroll
+        self.comment_list.scroll = self
+            .comment_list
+            .scroll
             .min(self.markdown_details_popup_lines.get().saturating_sub(1));
-        let row = self.comment_list_scroll;
+        let row = self.comment_list.scroll;
         if key.code != crossterm::event::KeyCode::Enter
             || !key.modifiers.is_empty()
             || !self.discussion_detail_focused()
@@ -171,7 +172,7 @@ impl App {
         };
 
         self.pr_panel_view = PrPanelView::None;
-        self.ci_popup_open = false;
+        self.ci_popup.open = false;
         self.markdown_preview_open = true;
         self.markdown_preview_path = path;
         self.markdown_preview_content = content;
@@ -282,7 +283,7 @@ mod tests {
         app.set_review_pr_for_test(PullRequest::for_test("owner", "repo", 1));
         app.diff_comments =
             std::sync::Arc::new(HashMap::from([("README.md".into(), vec![thread.clone()])]));
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
         let render = |terminal: &mut Terminal<TestBackend>, app: &App| {
             terminal
@@ -305,12 +306,12 @@ mod tests {
             .keys()
             .min()
             .unwrap();
-        app.discussion_pane_focus = DiscussionPaneFocus::Detail;
-        app.comment_list_scroll = row;
+        app.comment_list.pane_focus = DiscussionPaneFocus::Detail;
+        app.comment_list.scroll = row;
         let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         app.handle_comment_list_key(key);
         assert!(render(&mut terminal, &app).contains("secret thread body"));
-        assert!(app.comment_list_open);
+        assert!(app.comment_list.open);
         app.handle_comment_list_key(key);
         assert!(!render(&mut terminal, &app).contains("secret thread body"));
     }
@@ -338,7 +339,7 @@ mod tests {
             commit_id: None,
             reactions: Default::default(),
         }]);
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
         let render = |terminal: &mut Terminal<TestBackend>, app: &App| {
             terminal
@@ -362,7 +363,7 @@ mod tests {
             .min()
             .unwrap();
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        app.comment_list_scroll = row;
+        app.comment_list.scroll = row;
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(render(&mut terminal, &app).contains("secret popup body"));
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));

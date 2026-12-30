@@ -14,7 +14,7 @@ use syntect::highlighting::Theme;
 use tokio::task::JoinHandle;
 
 use crate::config::Config;
-use crate::definition::{DefinitionIndex, SymbolOutline};
+use crate::definition::DefinitionIndex;
 use crate::event::{Event, EventHandler};
 use crate::github;
 use crate::inbox::InboxStore;
@@ -36,39 +36,24 @@ pub(crate) use crate::ui::review_view::diff_cursor_maps::{
 };
 use crate::ui::review_view::render_cache::RenderCache;
 
-/// Decoded image paired with its pixel byte footprint for cache budgeting.
-pub struct LoadedImage {
-    inner: mat::image::LoadedImage,
-    byte_size: usize,
-}
+mod cache_versions;
+mod image_cache;
+mod lru;
+mod overlay_state;
+mod pending_action;
 
-impl LoadedImage {
-    pub(crate) fn new(source: image::DynamicImage) -> Self {
-        let byte_size = source.as_bytes().len();
-        Self {
-            inner: mat::image::LoadedImage::new(source),
-            byte_size,
-        }
-    }
-
-    pub(crate) fn byte_size(&self) -> usize {
-        self.byte_size
-    }
-}
-
-impl std::ops::Deref for LoadedImage {
-    type Target = mat::image::LoadedImage;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl std::ops::DerefMut for LoadedImage {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
-    }
-}
+use cache_versions::CacheVersions;
+#[cfg(test)]
+pub(crate) use image_cache::IMAGE_CACHE_MAX_BYTES;
+pub(crate) use image_cache::{IMAGE_RETRY_TICKS, ImageCache, MAX_IMAGE_FETCH_ATTEMPTS};
+pub use image_cache::{ImageState, LoadedImage};
+pub(crate) use lru::LruCache;
+use overlay_state::{
+    CiPopupState, CodeNavState, CommentListState, HelpOverlayState, ImagePipelineState,
+    MergePopupState, RexSyncState, SubmitPopupState, TaskLogOverlayState,
+};
+pub(crate) use pending_action::{ActiveOperation, DraftConfirmTarget, MergePopupMode};
+use pending_action::{MergeRequest, PendingAction, PostCheckoutAction};
 
 mod agent_details;
 mod agent_list;
@@ -175,321 +160,6 @@ pub(crate) use keymap::{
 };
 
 pub use search_state::SearchState;
-
-enum PendingAction {
-    FetchDiff(usize),
-    FetchDiffAndLocalCheckout(usize),
-    RefreshDiff(usize),
-    RefreshPrList,
-    PostComment,
-    PostMergeComment,
-    SubmitReview,
-    FetchCommitDiff,
-    FetchRawDiff,
-    LocalCheckout,
-    LaunchCheckout,
-    LaunchBackgroundAgent(run_agent::AgentTarget),
-    ToggleDraft {
-        key: (String, String, u64),
-        make_draft: bool,
-    },
-    SetPrLabels {
-        key: (String, String, u64),
-        labels: Vec<String>,
-    },
-    ClosePr(Option<(String, String, u64)>),
-    MergePr(MergeRequest),
-    EnableAutoMerge(MergeRequest),
-    DisableAutoMerge {
-        key: (String, String, u64),
-    },
-    ToggleThreadResolved {
-        comment_id: u64,
-        thread_node_id: String,
-        resolved: bool,
-    },
-    RequestReviewers {
-        owner: String,
-        repo: String,
-        number: u64,
-        reviewers: Vec<String>,
-        team_reviewers: Vec<String>,
-    },
-    RerunCi {
-        owner: String,
-        repo: String,
-        details_urls: Vec<String>,
-        failed_only: bool,
-    },
-    UpdateBranch {
-        owner: String,
-        repo: String,
-        number: u64,
-        expected_head_sha: String,
-    },
-    AddReaction {
-        owner: String,
-        repo: String,
-        target: crate::types::ReactionTarget,
-        content: String,
-    },
-    MinimizeComment {
-        node_id: String,
-    },
-    FetchPrByUrl(String, String, u64),
-    LocalReload,
-    FetchLineCommit,
-}
-
-impl PendingAction {
-    fn telemetry_name(&self) -> &'static str {
-        match self {
-            Self::FetchDiff(_) => "fetch_diff",
-            Self::FetchDiffAndLocalCheckout(_) => "fetch_diff_and_local_checkout",
-            Self::RefreshDiff(_) => "refresh_diff",
-            Self::RefreshPrList => "refresh_pr_list",
-            Self::PostComment => "post_comment",
-            Self::PostMergeComment => "post_merge_comment",
-            Self::SubmitReview => "submit_review",
-            Self::FetchCommitDiff => "fetch_commit_diff",
-            Self::FetchRawDiff => "fetch_raw_diff",
-            Self::LocalCheckout => "local_checkout",
-            Self::LaunchCheckout => "launch_checkout",
-            Self::LaunchBackgroundAgent(_) => "launch_background_agent",
-            Self::ToggleDraft { .. } => "toggle_draft",
-            Self::SetPrLabels { .. } => "set_pr_labels",
-            Self::ClosePr(_) => "close_pr",
-            Self::MergePr(_) => "merge_pr",
-            Self::EnableAutoMerge(_) => "enable_auto_merge",
-            Self::DisableAutoMerge { .. } => "disable_auto_merge",
-            Self::ToggleThreadResolved { .. } => "toggle_thread_resolved",
-            Self::RequestReviewers { .. } => "request_reviewers",
-            Self::RerunCi { .. } => "rerun_ci",
-            Self::UpdateBranch { .. } => "update_branch",
-            Self::AddReaction { .. } => "add_reaction",
-            Self::MinimizeComment { .. } => "minimize_comment",
-            Self::FetchPrByUrl(..) => "fetch_pr_by_url",
-            Self::LocalReload => "local_reload",
-            Self::FetchLineCommit => "fetch_line_commit",
-        }
-    }
-
-    fn starts_github_mutation(&self) -> bool {
-        matches!(
-            self,
-            Self::PostComment
-                | Self::PostMergeComment
-                | Self::SubmitReview
-                | Self::ToggleDraft { .. }
-                | Self::SetPrLabels { .. }
-                | Self::ClosePr(_)
-                | Self::MergePr(_)
-                | Self::EnableAutoMerge(_)
-                | Self::DisableAutoMerge { .. }
-                | Self::ToggleThreadResolved { .. }
-                | Self::RequestReviewers { .. }
-                | Self::RerunCi { .. }
-                | Self::UpdateBranch { .. }
-                | Self::AddReaction { .. }
-                | Self::MinimizeComment { .. }
-        )
-    }
-
-    fn can_queue_github_mutation(&self) -> bool {
-        matches!(
-            self,
-            Self::ToggleDraft { .. }
-                | Self::SetPrLabels { .. }
-                | Self::MergePr(_)
-                | Self::EnableAutoMerge(_)
-                | Self::DisableAutoMerge { .. }
-                | Self::RequestReviewers { .. }
-                | Self::RerunCi { .. }
-                | Self::UpdateBranch { .. }
-                | Self::AddReaction { .. }
-                | Self::MinimizeComment { .. }
-        )
-    }
-
-    fn uses_diff_task(&self) -> bool {
-        matches!(
-            self,
-            Self::FetchDiff(_)
-                | Self::FetchDiffAndLocalCheckout(_)
-                | Self::RefreshDiff(_)
-                | Self::PostComment
-                | Self::PostMergeComment
-                | Self::SubmitReview
-        )
-    }
-
-    fn starts_exclusive_operation(&self) -> bool {
-        self.starts_github_mutation()
-            || matches!(
-                self,
-                Self::FetchCommitDiff
-                    | Self::FetchDiffAndLocalCheckout(_)
-                    | Self::LocalCheckout
-                    | Self::LaunchCheckout
-                    | Self::LaunchBackgroundAgent(_)
-                    | Self::LocalReload
-            )
-    }
-}
-
-struct MergeRequest {
-    key: (String, String, u64),
-    method: MergeMethod,
-    comment: String,
-    stack_number: Option<u64>,
-    stack_dependents: usize,
-    head_ref_name: String,
-    stack_sync_pr: Option<(u64, String)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MergePopupMode {
-    Single {
-        pr: run_tasks::PullRequestKey,
-        stack_top: Option<run_tasks::PullRequestKey>,
-        merge_stack: bool,
-        clear_marks: bool,
-    },
-    Multiple {
-        targets: Vec<run_tasks::PullRequestKey>,
-        marked_count: usize,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DraftConfirmTarget {
-    pub(crate) targets: Vec<run_tasks::PullRequestKey>,
-    pub(crate) make_draft: bool,
-    pub(crate) clear_marks: bool,
-}
-
-#[cfg(test)]
-mod pending_action_tests {
-    use super::PendingAction;
-
-    #[test]
-    fn telemetry_name_excludes_action_payloads() {
-        let action =
-            PendingAction::FetchPrByUrl("secret-owner".to_string(), "private-repo".to_string(), 42);
-
-        assert_eq!(action.telemetry_name(), "fetch_pr_by_url");
-    }
-
-    #[test]
-    fn github_mutations_are_distinct_from_background_fetches() {
-        assert!(PendingAction::PostComment.starts_github_mutation());
-        assert!(
-            PendingAction::RerunCi {
-                owner: String::new(),
-                repo: String::new(),
-                details_urls: Vec::new(),
-                failed_only: true,
-            }
-            .starts_github_mutation()
-        );
-        assert!(!PendingAction::FetchDiff(0).starts_github_mutation());
-        assert!(!PendingAction::RefreshPrList.starts_github_mutation());
-    }
-
-    #[test]
-    fn comment_mutations_share_the_diff_task_slot() {
-        assert!(PendingAction::PostComment.uses_diff_task());
-        assert!(PendingAction::SubmitReview.uses_diff_task());
-        assert!(PendingAction::FetchDiff(0).uses_diff_task());
-        assert!(
-            !PendingAction::ToggleDraft {
-                key: ("owner".into(), "repo".into(), 1),
-                make_draft: false,
-            }
-            .uses_diff_task()
-        );
-    }
-
-    #[test]
-    fn local_worktree_changes_are_exclusive_operations() {
-        assert!(PendingAction::LocalCheckout.starts_exclusive_operation());
-        assert!(PendingAction::LocalReload.starts_exclusive_operation());
-        assert!(PendingAction::FetchCommitDiff.starts_exclusive_operation());
-        assert!(PendingAction::PostComment.starts_exclusive_operation());
-        assert!(!PendingAction::FetchDiff(0).starts_exclusive_operation());
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ActiveOperation {
-    PostingComment,
-    SubmittingReview,
-    MergingPullRequest,
-    EnablingAutoMerge,
-    DisablingAutoMerge,
-    ClosingPullRequest,
-    ChangingDraftStatus { make_draft: bool },
-    UpdatingLabels,
-    UpdatingThread { resolved: bool },
-    RequestingReview,
-    RerunningCi,
-    UpdatingBranch,
-    AddingReaction,
-    MinimizingComment,
-    PreparingWorktree,
-    PreparingLaunchWorktree,
-    LoadingWorktreeDiff,
-    RefreshingLocalChanges,
-}
-
-impl ActiveOperation {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::PostingComment => "Posting comment",
-            Self::SubmittingReview => "Submitting review",
-            Self::MergingPullRequest => "Merging PR",
-            Self::EnablingAutoMerge => "Enabling Auto Merge",
-            Self::DisablingAutoMerge => "Disabling Auto Merge",
-            Self::ClosingPullRequest => "Closing PR",
-            Self::ChangingDraftStatus { make_draft: true } => "Converting to draft",
-            Self::ChangingDraftStatus { make_draft: false } => "Marking as ready",
-            Self::UpdatingLabels => "Updating labels",
-            Self::UpdatingThread { resolved: true } => "Resolving thread",
-            Self::UpdatingThread { resolved: false } => "Reopening thread",
-            Self::RequestingReview => "Requesting review",
-            Self::RerunningCi => "Rerunning CI",
-            Self::UpdatingBranch => "Updating branch",
-            Self::AddingReaction => "Adding reaction",
-            Self::MinimizingComment => "Minimizing comment",
-            Self::PreparingWorktree | Self::PreparingLaunchWorktree => "Preparing worktree",
-            Self::LoadingWorktreeDiff => "Loading local diff",
-            Self::RefreshingLocalChanges => "Refreshing local changes",
-        }
-    }
-
-    fn completes_with_diff(self) -> bool {
-        matches!(self, Self::PostingComment | Self::SubmittingReview)
-    }
-
-    pub(crate) fn blocks_input(self) -> bool {
-        matches!(self, Self::LoadingWorktreeDiff)
-    }
-
-    fn is_local_checkout(self) -> bool {
-        matches!(
-            self,
-            Self::PreparingWorktree | Self::PreparingLaunchWorktree | Self::LoadingWorktreeDiff
-        )
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PostCheckoutAction {
-    Agent,
-    Editor,
-    EditorAtCursor { base_side: bool },
-    Shell,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FileListNavItem {
@@ -618,124 +288,6 @@ pub(crate) struct UrlSelectorItem {
 pub use crate::ui::review_view::syntax::FileHighlights;
 
 pub use crate::hash_str;
-
-pub(crate) struct LruCache<K: Eq + Hash + Clone, V> {
-    map: HashMap<K, V>,
-    order: VecDeque<K>,
-    capacity: usize,
-}
-
-impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
-    fn new(capacity: usize) -> Self {
-        Self {
-            map: HashMap::with_capacity(capacity),
-            order: VecDeque::with_capacity(capacity),
-            capacity,
-        }
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.map.clear();
-        self.order.clear();
-    }
-
-    pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
-        if self.map.contains_key(key) {
-            if let Some(pos) = self.order.iter().position(|k| k == key) {
-                self.order.remove(pos);
-            }
-            self.order.push_back(key.clone());
-            self.map.get(key)
-        } else {
-            None
-        }
-    }
-
-    fn insert(&mut self, key: K, value: V) -> Option<K> {
-        let mut evicted = None;
-        if self.map.contains_key(&key) {
-            if let Some(pos) = self.order.iter().position(|k| k == &key) {
-                self.order.remove(pos);
-            }
-        } else if self.order.len() >= self.capacity
-            && let Some(old) = self.order.pop_front()
-        {
-            self.map.remove(&old);
-            evicted = Some(old);
-        }
-        self.order.push_back(key.clone());
-        self.map.insert(key, value);
-        evicted
-    }
-
-    fn remove(&mut self, key: &K) -> Option<V> {
-        if let Some(pos) = self.order.iter().position(|k| k == key) {
-            self.order.remove(pos);
-        }
-        self.map.remove(key)
-    }
-
-    fn contains_key(&self, key: &K) -> bool {
-        self.map.contains_key(key)
-    }
-
-    /// Look up without promoting the entry. For callers that only hold `&self`.
-    pub(crate) fn peek(&self, key: &K) -> Option<&V> {
-        self.map.get(key)
-    }
-
-    /// Promotes, like `get` — an entry being drawn every frame must not be the
-    /// first one evicted.
-    pub(crate) fn get_mut(&mut self, key: &K) -> Option<&mut V> {
-        if self.map.contains_key(key) {
-            if let Some(pos) = self.order.iter().position(|k| k == key) {
-                self.order.remove(pos);
-            }
-            self.order.push_back(key.clone());
-        }
-        self.map.get_mut(key)
-    }
-
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> {
-        self.map.iter_mut()
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.map.len()
-    }
-}
-
-#[cfg(test)]
-mod lru_tests {
-    use super::LruCache;
-
-    #[test]
-    fn insert_past_capacity_evicts_the_least_recently_used() {
-        let mut cache: LruCache<&str, usize> = LruCache::new(2);
-        cache.insert("a", 1);
-        cache.insert("b", 2);
-        // Touch "a" so "b" becomes the least recently used.
-        assert_eq!(cache.get(&"a"), Some(&1));
-
-        let evicted = cache.insert("c", 3);
-
-        assert_eq!(evicted, Some("b"));
-        assert_eq!(cache.len(), 2);
-        assert!(cache.contains_key(&"a"));
-        assert!(cache.contains_key(&"c"));
-    }
-
-    #[test]
-    fn peek_does_not_change_the_eviction_order() {
-        let mut cache: LruCache<&str, usize> = LruCache::new(2);
-        cache.insert("a", 1);
-        cache.insert("b", 2);
-        assert_eq!(cache.peek(&"a"), Some(&1));
-
-        assert_eq!(cache.insert("c", 3), Some("a"));
-    }
-}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AnnotatedDiffKey {
@@ -1013,10 +565,7 @@ pub struct App {
     /// PR whose local diff checkout is being prepared.
     local_checkout_pr: Option<run_tasks::PullRequestKey>,
 
-    submit_popup: bool,
-    submit: TextArea<'static>,
-    submit_event: ReviewEvent,
-    submit_focus: SubmitFocus,
+    submit_state: SubmitPopupState,
     flash_message: Option<(String, usize)>,
     pending_terminal_alerts: Vec<String>,
     agent_messages: Vec<agent_messages::AgentMessage>,
@@ -1059,12 +608,7 @@ pub struct App {
     reaction_selector_target: Option<crate::types::ReactionTarget>,
     ci_success_collapsed: bool,
     ci_success_summary_line: Cell<usize>,
-    pr_version: usize,
-    file_version: usize,
-    collapsed_version: usize,
-    comments_version: usize,
-    /// Bumped when `ci_annotation_map` changes so annotated-diff cache invalidates.
-    ci_version: usize,
+    versions: CacheVersions,
     cached_visible_prs: RefCell<Option<VisiblePrsCache>>,
     cached_visible_files: RefCell<Option<VisibleFilesCache>>,
     cached_file_list_layout: RefCell<Option<FileListLayoutCache>>,
@@ -1109,49 +653,15 @@ pub struct App {
     generated_patterns: Vec<(String, bool)>,
     documentation_patterns: Vec<(String, bool)>,
     base_sha: Option<String>,
-    help_open: bool,
-    help_query: String,
-    help_search_editing: bool,
-    help_scroll: Cell<usize>,
-    help_selected: usize,
-    help_follow_selection: Cell<bool>,
-    help_tab: usize,
-    help_viewport: Cell<usize>,
-    help_max_scroll: Cell<usize>,
-    task_log_open: bool,
-    task_log_follow: bool,
-    task_log_scroll: usize,
-    task_log_arm_top: bool,
-    task_log_viewport: Cell<usize>,
-    task_log_max_scroll: Cell<usize>,
+    help: HelpOverlayState,
+    task_log: TaskLogOverlayState,
     file_list_scroll: Cell<usize>,
     comment_preview: bool,
     mention_active: bool,
     mention_candidates: Vec<String>,
     mention_index: usize,
-    comment_list_open: bool,
-    comment_list_index: usize,
-    comment_list_scroll: usize,
-    comment_list_filter: CommentListFilter,
-    comment_list_sort_key: CommentSortKey,
-    comment_list_sort_dir: SortDir,
-    comment_detail_max_scroll: Cell<usize>,
-    comment_detail_max_scroll_index: Cell<usize>,
-    discussion_list_h_scroll: usize,
-    discussion_list_scroll: Cell<usize>,
-    discussion_pane_focus: DiscussionPaneFocus,
-    ci_popup_open: bool,
-    ci_popup_index: usize,
-    ci_search: SearchState,
-    ci_annotation_scroll: usize,
-    /// Cursor line within the CI detail pane (absolute index into rendered detail lines).
-    ci_detail_cursor: Cell<usize>,
-    /// After fold toggles, snap cursor to this group's header on next render.
-    ci_detail_pending_focus_group: Cell<Option<u32>>,
-    ci_detail_pending_scroll: Cell<Option<usize>>,
-    ci_detail_end_offset: Cell<Option<usize>>,
-    ci_detail_max_scroll: Cell<usize>,
-    ci_detail_max_scroll_index: Cell<usize>,
+    comment_list: CommentListState,
+    ci_popup: CiPopupState,
     popup_list_scroll: Cell<usize>,
     popup_list_rows: Cell<usize>,
     markdown_preview_open: bool,
@@ -1164,42 +674,10 @@ pub struct App {
     markdown_preview_source: markdown_preview::MarkdownPreviewSource,
     /// Wrapped preview lines keyed by content hash + width (rebuild only on miss).
     markdown_preview_lines_cache: RefCell<Option<markdown_preview::MarkdownPreviewLinesCache>>,
-    /// Fully rendered CI log body for the active fold/width (skip ANSI re-render on scroll).
-    ci_log_render_cache: RefCell<Option<crate::ui::review_view::ci_log::CiLogRenderCache>>,
-    global_search_results: Vec<(usize, usize, String)>,
-    global_search_open: bool,
-    global_search_index: usize,
     last_review_sha: Option<String>,
-    image_viewer_url: Option<String>,
-    image_picker: Option<Option<Picker>>,
-    image_cache: RefCell<ImageCache>,
-    image_fetch_queue: RefCell<Vec<state_view::ImageFetchRequest>>,
-    /// URLs whose image was drawn in the frame currently being rendered.
-    images_rendered: RefCell<std::collections::HashSet<String>>,
-    /// URLs protected from cache eviction while visible or laid out in the active frame.
-    images_protected: RefCell<std::collections::HashSet<String>>,
-    /// URLs with a download in flight. Kept outside the LRU so that evicting a
-    /// `Loading` entry cannot spawn the same download again on every redraw.
-    images_in_flight: RefCell<std::collections::HashSet<String>>,
-    /// Fetches spent per URL. Also outside the LRU: a conversation with more
-    /// images than the cache holds would otherwise lose the count of a dead
-    /// URL and go back to asking for it for the rest of the session.
-    image_fetch_attempts: RefCell<HashMap<String, u8>>,
+    images: ImagePipelineState,
     snippet_cache: RefCell<LruCache<String, SnippetState>>,
     snippet_fetch_queue: RefCell<Vec<String>>,
-    ci_log_cache: RefCell<LruCache<String, CiLogState>>,
-    ci_log_fetch_queue: RefCell<Vec<CiLogRequest>>,
-    /// Per check `details_url`, how CI log groups are expanded.
-    ci_log_fold: RefCell<HashMap<String, crate::ui::review_view::ci_log::CiLogFoldState>>,
-    /// Parsed CI log trees keyed by `details_url` (avoids re-parsing every frame).
-    ci_log_document_cache:
-        RefCell<LruCache<String, Arc<crate::ui::review_view::ci_log::CiLogDocument>>>,
-    /// Parallel to the last rendered CI detail lines (for fold toggles).
-    ci_log_line_meta: Cell<Vec<crate::ui::review_view::ci_log::CiLogLineMeta>>,
-    ci_log_smart_expanded: Cell<HashSet<u32>>,
-    ci_log_all_group_ids: Cell<HashSet<u32>>,
-    /// URLs whose freshly loaded logs should autoscroll to the first issue once.
-    ci_log_autoscroll_pending: RefCell<HashSet<String>>,
     raw_diff_cache: Option<HashMap<String, DiffFile>>,
     raw_diff_loading: bool,
     muted_prs: HashSet<u64>,
@@ -1231,31 +709,8 @@ pub struct App {
     background_agent_stop_target: Option<(String, u64)>,
     leave_review_confirm: Option<LeaveReview>,
     rerequest_confirm: bool,
-    merge_popup: bool,
-    merge_popup_posts_comment: bool,
-    merge_popup_target: Option<run_tasks::PullRequestKey>,
-    merge_popup_mode: Option<MergePopupMode>,
-    merge: TextArea<'static>,
-    merge_method: MergeMethod,
-    merge_focus: MergeFocus,
-    url_selector_open: bool,
-    url_selector_urls: Vec<UrlSelectorItem>,
-    url_selector_index: usize,
-    url_selector_search: String,
-    url_selector_searching: bool,
-    definition_selector_open: bool,
-    definition_selector_items: Vec<DefinitionCandidate>,
-    definition_selector_index: usize,
-    /// Symbol → definition sites, built lazily from the diff on the first `gd`.
-    /// Keyed by the inputs that renumber `diff_idx`.
-    definition_index: RefCell<Option<(DefinitionIndexKey, Arc<DefinitionIndex>)>>,
-    reference_selector_open: bool,
-    reference_selector_items: Vec<ReferenceCandidate>,
-    reference_selector_index: usize,
-    symbol_outline_open: bool,
-    symbol_outline_items: Vec<SymbolOutline>,
-    symbol_outline_index: usize,
-    symbol_outline_search: SearchState,
+    merge_state: MergePopupState,
+    code_nav: CodeNavState,
     owner_filter_popup: bool,
     owner_filter_popup_index: usize,
     owner_filter_popup_pending: crate::types::PrOwnerFilter,
@@ -1267,42 +722,13 @@ pub struct App {
     adaptive_context: bool,
     /// Expanded adaptive-fold runs keyed by (file_index, annotated line start).
     adaptive_fold_expanded: HashSet<(usize, usize)>,
-    /// Maps cursor_idx → (file_index, run_start) for adaptive fold placeholders and expanded runs.
-    adaptive_fold_cursor_map: RefCell<Arc<HashMap<usize, (usize, usize)>>>,
     density_mode: DensityMode,
     /// Expanded density-fold runs keyed by (file_index, annotated line start).
     density_fold_expanded: HashSet<(usize, usize)>,
-    /// Maps cursor_idx → (file_index, run_start) for density fold placeholders.
-    density_fold_cursor_map: RefCell<Arc<HashMap<usize, (usize, usize)>>>,
     indent_fold_expanded: HashSet<(usize, usize)>,
-    /// Maps cursor_idx → (file_index, block_start) for indent-only fold blocks.
-    /// Updated during rendering so key handlers can look up fold at cursor.
-    indent_fold_cursor_map: RefCell<Arc<HashMap<usize, (usize, usize)>>>,
-    /// Maps cursor_idx → the actual folded placeholder under the cursor.
-    /// Kept separate from the fold maps used by `zX` on expanded lines.
-    fold_preview_cursor_map: RefCell<Arc<HashMap<usize, FoldPreviewTarget>>>,
-    /// Maps a collapsed density row to the representative diff line it displays.
-    fold_anchor_cursor_map: RefCell<Arc<HashMap<usize, (usize, usize)>>>,
-    /// Maps cursor_idx → hunk_index for hunk headers.
-    /// Updated during rendering so expand/collapse context can find the correct hunk.
-    hunk_header_cursor_map: RefCell<Arc<HashMap<usize, usize>>>,
-    /// Maps cursor_idx → targeted hunk and direction (above/below) for `zx` / `zX`.
-    context_expand_cursor_map: RefCell<Arc<HashMap<usize, ContextExpandTarget>>>,
-    /// Maps cursor_idx → expanded context target for rendered expanded rows.
-    /// Updated during rendering so repeated `zx` / `zX` targets the same expanded region.
-    expanded_context_cursor_map: RefCell<Arc<HashMap<usize, ContextExpandTarget>>>,
-    /// Maps cursor_idx → CommentTarget, built during rendering.
-    cursor_comment_targets: RefCell<Arc<Vec<CommentTarget>>>,
-    /// Maps cursor_idx → LEFT-side CommentTarget in side-by-side mode.
-    cursor_left_comment_targets: RefCell<Arc<Vec<CommentTarget>>>,
-    /// Maps cursor_idx → ReactionTarget, built during rendering.
-    cursor_reaction_targets: RefCell<Arc<Vec<Option<crate::types::ReactionTarget>>>>,
-    /// Maps cursor_idx → moved-code jump target, built during rendering.
-    cursor_moved_targets: RefCell<Arc<Vec<Option<MovedJumpTarget>>>>,
-    /// Maps diff_idx → cursor_idx for the currently rendered file.
-    diff_line_cursor_map: RefCell<Arc<HashMap<usize, usize>>>,
-    /// Sorted cursor rows where cluster headers start in the current file view.
-    cluster_cursor_rows: RefCell<Arc<Vec<usize>>>,
+    /// Cursor-indexed maps published by the active diff renderer (folds, hunks,
+    /// comments, reactions, moved targets, diff lines, and cluster rows).
+    cursor_maps: RefCell<DiffCursorMaps>,
     /// Bumped whenever cluster cursor rows are published by a render pass.
     cluster_rows_generation: Cell<u64>,
     pending_moved_jump: Option<MovedJumpTarget>,
@@ -1347,12 +773,7 @@ pub struct App {
     list_h_scroll: usize,
     list_h_scroll_max: Cell<usize>,
     theme: Theme,
-    rex_status_sent:
-        Option<std::collections::BTreeMap<Option<String>, crate::rex_status::ProgramStatusReport>>,
-    rex_status_epoch: u64,
-    rex_resume_sent: Option<crate::rex_resume::ResumeTarget>,
-    rex_resume_epoch: u64,
-    rex_resume_last_time: u64,
+    rex_sync: RexSyncState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1450,176 +871,6 @@ impl<'a> CommentListItem<'a> {
     }
 }
 
-pub enum ImageState {
-    /// Previous fetch attempts let the caller keep retry placeholders compact.
-    Loading {
-        attempts: u8,
-    },
-    Loaded(Box<LoadedImage>),
-    /// Remote URL turned out to be video; show a placeholder, not pixels.
-    Video,
-    Failed {
-        /// Tick after which the fetch may be tried again.
-        retry_after: usize,
-    },
-}
-
-impl ImageState {
-    pub(crate) fn byte_size(&self) -> usize {
-        match self {
-            Self::Loaded(loaded) => loaded.byte_size(),
-            Self::Loading { .. } | Self::Video | Self::Failed { .. } => 0,
-        }
-    }
-}
-
-/// Decoded pixel memory budget for cached images (64 MiB).
-pub(crate) const IMAGE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
-/// Upper bound on total image cache entries (including Loading/Failed/Video markers).
-pub(crate) const IMAGE_CACHE_MAX_ENTRIES: usize = 2048;
-
-struct ImageCacheEntry {
-    state: ImageState,
-    last_used: u64,
-}
-
-pub(crate) struct ImageCache {
-    map: HashMap<String, ImageCacheEntry>,
-    clock: u64,
-    max_bytes: usize,
-    max_entries: usize,
-}
-
-impl ImageCache {
-    pub(crate) fn new(max_bytes: usize, max_entries: usize) -> Self {
-        Self {
-            map: HashMap::new(),
-            clock: 0,
-            max_bytes,
-            max_entries,
-        }
-    }
-
-    fn next_clock(&mut self) -> u64 {
-        self.clock = self.clock.wrapping_add(1);
-        self.clock
-    }
-
-    #[cfg(test)]
-    pub(crate) fn get(&mut self, key: &str) -> Option<&ImageState> {
-        let tick = self.next_clock();
-        self.map.get_mut(key).map(|entry| {
-            entry.last_used = tick;
-            &entry.state
-        })
-    }
-
-    pub(crate) fn get_mut(&mut self, key: &str) -> Option<&mut ImageState> {
-        let tick = self.next_clock();
-        self.map.get_mut(key).map(|entry| {
-            entry.last_used = tick;
-            &mut entry.state
-        })
-    }
-
-    pub(crate) fn peek(&self, key: &str) -> Option<&ImageState> {
-        self.map.get(key).map(|entry| &entry.state)
-    }
-
-    pub(crate) fn contains_key(&self, key: &str) -> bool {
-        self.map.contains_key(key)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn remove(&mut self, key: &str) -> Option<ImageState> {
-        self.map.remove(key).map(|entry| entry.state)
-    }
-
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut ImageState)> {
-        self.map.iter_mut().map(|(k, entry)| (k, &mut entry.state))
-    }
-
-    pub(crate) fn loaded_bytes(&self) -> usize {
-        self.map.values().map(|entry| entry.state.byte_size()).sum()
-    }
-
-    pub(crate) fn is_at_budget(&self) -> bool {
-        self.loaded_bytes() >= self.max_bytes || self.map.len() >= self.max_entries
-    }
-
-    #[cfg(test)]
-    pub(crate) fn insert(&mut self, key: String, state: ImageState) {
-        let empty = HashSet::new();
-        self.insert_protecting(key, state, &empty);
-    }
-
-    pub(crate) fn insert_protecting(
-        &mut self,
-        key: String,
-        state: ImageState,
-        protected: &HashSet<String>,
-    ) {
-        let tick = self.next_clock();
-        self.map.insert(
-            key.clone(),
-            ImageCacheEntry {
-                state,
-                last_used: tick,
-            },
-        );
-        self.evict_if_needed(protected, Some(&key));
-    }
-
-    pub(crate) fn evict_unprotected(&mut self, protected: &HashSet<String>) {
-        self.evict_if_needed(protected, None);
-    }
-
-    fn evict_if_needed(&mut self, protected: &HashSet<String>, keep: Option<&str>) {
-        let is_protected =
-            |k: &String| keep.is_some_and(|kept| kept == k.as_str()) || protected.contains(k);
-
-        let mut loaded_bytes = self.loaded_bytes();
-        while loaded_bytes > self.max_bytes {
-            let victim = self
-                .map
-                .iter()
-                .filter(|(k, entry)| entry.state.byte_size() > 0 && !is_protected(k))
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(k, _)| k.clone());
-            let Some(victim) = victim else {
-                break;
-            };
-            if let Some(removed) = self.map.remove(&victim) {
-                loaded_bytes = loaded_bytes.saturating_sub(removed.state.byte_size());
-            }
-        }
-
-        while self.map.len() > self.max_entries {
-            let victim = self
-                .map
-                .iter()
-                .filter(|(k, _)| !is_protected(k))
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(k, _)| k.clone());
-            let Some(victim) = victim else {
-                break;
-            };
-            self.map.remove(&victim);
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_limits_for_test(&mut self, max_bytes: usize, max_entries: usize) {
-        self.max_bytes = max_bytes;
-        self.max_entries = max_entries;
-    }
-}
-
-/// How many times a single image URL is fetched before giving up on it.
-pub(crate) const MAX_IMAGE_FETCH_ATTEMPTS: u8 = 3;
-/// Ticks to wait before retrying a failed fetch (~3s at the fast tick rate).
-pub(crate) const IMAGE_RETRY_TICKS: usize = 40;
-
 pub enum SnippetState {
     Loading,
     Loaded(Vec<String>),
@@ -1631,80 +882,4 @@ pub enum CiLogState {
     Loading,
     Loaded(Arc<String>),
     Failed(String),
-}
-
-#[cfg(test)]
-mod active_operation_tests {
-    use super::ActiveOperation;
-
-    #[test]
-    fn github_operations_have_action_specific_progress_labels() {
-        assert_eq!(ActiveOperation::PostingComment.label(), "Posting comment");
-        assert_eq!(
-            ActiveOperation::SubmittingReview.label(),
-            "Submitting review"
-        );
-        assert_eq!(ActiveOperation::MergingPullRequest.label(), "Merging PR");
-        assert_eq!(
-            ActiveOperation::EnablingAutoMerge.label(),
-            "Enabling Auto Merge"
-        );
-        assert_eq!(ActiveOperation::ClosingPullRequest.label(), "Closing PR");
-        assert_eq!(
-            ActiveOperation::ChangingDraftStatus { make_draft: true }.label(),
-            "Converting to draft"
-        );
-        assert_eq!(
-            ActiveOperation::ChangingDraftStatus { make_draft: false }.label(),
-            "Marking as ready"
-        );
-        assert_eq!(
-            ActiveOperation::UpdatingThread { resolved: true }.label(),
-            "Resolving thread"
-        );
-        assert_eq!(
-            ActiveOperation::UpdatingThread { resolved: false }.label(),
-            "Reopening thread"
-        );
-        assert_eq!(
-            ActiveOperation::RequestingReview.label(),
-            "Requesting review"
-        );
-        assert_eq!(ActiveOperation::RerunningCi.label(), "Rerunning CI");
-        assert_eq!(ActiveOperation::AddingReaction.label(), "Adding reaction");
-        assert_eq!(
-            ActiveOperation::MinimizingComment.label(),
-            "Minimizing comment"
-        );
-        assert_eq!(
-            ActiveOperation::PreparingWorktree.label(),
-            "Preparing worktree"
-        );
-        assert_eq!(
-            ActiveOperation::LoadingWorktreeDiff.label(),
-            "Loading local diff"
-        );
-        assert_eq!(
-            ActiveOperation::RefreshingLocalChanges.label(),
-            "Refreshing local changes"
-        );
-    }
-
-    #[test]
-    fn only_comment_operations_complete_with_diff_refresh() {
-        assert!(ActiveOperation::PostingComment.completes_with_diff());
-        assert!(ActiveOperation::SubmittingReview.completes_with_diff());
-        assert!(!ActiveOperation::AddingReaction.completes_with_diff());
-        assert!(!ActiveOperation::MergingPullRequest.completes_with_diff());
-    }
-
-    #[test]
-    fn local_diff_loading_blocks_input_but_preparation_does_not() {
-        assert!(!ActiveOperation::PostingComment.blocks_input());
-        assert!(!ActiveOperation::MergingPullRequest.blocks_input());
-        assert!(!ActiveOperation::PreparingWorktree.blocks_input());
-        assert!(ActiveOperation::LoadingWorktreeDiff.blocks_input());
-        assert!(!ActiveOperation::PreparingLaunchWorktree.blocks_input());
-        assert!(!ActiveOperation::RefreshingLocalChanges.blocks_input());
-    }
 }

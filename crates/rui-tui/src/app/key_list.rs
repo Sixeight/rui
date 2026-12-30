@@ -111,14 +111,14 @@ impl App {
                 self.diff_comments = cached.comments.clone();
                 self.pr_comments = cached.pr_comments.clone();
                 self.comments_loaded = true;
-                self.comments_version += 1;
+                self.versions.bump_comments();
                 self.rebuild_comment_index();
                 self.build_timeline();
             }
         } else {
             self.diff_files.clear();
         }
-        self.file_version += 1;
+        self.versions.bump_files();
         self.clear_error_message();
         self.diff_focus = if self.review_sidebar_open {
             DiffFocus::FileList
@@ -366,10 +366,10 @@ impl App {
     }
 
     pub(super) fn close_merge_popup(&mut self) {
-        self.merge_popup = false;
-        self.merge_popup_posts_comment = false;
-        self.merge_popup_target = None;
-        self.merge_popup_mode = None;
+        self.merge_state.open = false;
+        self.merge_state.posts_comment = false;
+        self.merge_state.target = None;
+        self.merge_state.mode = None;
     }
 
     pub(super) fn open_merge_popup_for_index(
@@ -393,17 +393,17 @@ impl App {
         {
             let top = &self.pull_requests[top_idx];
             let top_key = (top.owner.clone(), top.repo.clone(), top.number);
-            self.merge_popup = true;
-            self.merge_popup_posts_comment = false;
-            self.merge_popup_target = Some(top_key.clone());
-            self.merge_popup_mode = Some(MergePopupMode::Single {
+            self.merge_state.open = true;
+            self.merge_state.posts_comment = false;
+            self.merge_state.target = Some(top_key.clone());
+            self.merge_state.mode = Some(MergePopupMode::Single {
                 pr: top_key,
                 stack_top: None,
                 merge_stack: true,
                 clear_marks,
             });
-            self.merge_focus = MergeFocus::Body;
-            self.merge = TextArea::default();
+            self.merge_state.focus = MergeFocus::Body;
+            self.merge_state.body = TextArea::default();
             return;
         }
 
@@ -412,21 +412,21 @@ impl App {
             return;
         }
 
-        self.merge_popup = true;
-        self.merge_focus = MergeFocus::Body;
-        self.merge = TextArea::default();
+        self.merge_state.open = true;
+        self.merge_state.focus = MergeFocus::Body;
+        self.merge_state.body = TextArea::default();
         if pr.auto_merge_enabled {
-            self.merge_popup_posts_comment = true;
-            self.merge_popup_target = Some(key);
-            self.merge_popup_mode = None;
+            self.merge_state.posts_comment = true;
+            self.merge_state.target = Some(key);
+            self.merge_state.mode = None;
         } else {
             let stack_top = top_index.map(|i| {
                 let top = &self.pull_requests[i];
                 (top.owner.clone(), top.repo.clone(), top.number)
             });
-            self.merge_popup_posts_comment = false;
-            self.merge_popup_target = Some(key.clone());
-            self.merge_popup_mode = Some(MergePopupMode::Single {
+            self.merge_state.posts_comment = false;
+            self.merge_state.target = Some(key.clone());
+            self.merge_state.mode = Some(MergePopupMode::Single {
                 pr: key,
                 merge_stack: default_stack && stack_top.is_some(),
                 stack_top,
@@ -482,15 +482,15 @@ impl App {
                 (pr.owner.clone(), pr.repo.clone(), pr.number)
             })
             .collect();
-        self.merge_popup = true;
-        self.merge_popup_posts_comment = false;
-        self.merge_popup_target = target_keys.first().cloned();
-        self.merge_popup_mode = Some(MergePopupMode::Multiple {
+        self.merge_state.open = true;
+        self.merge_state.posts_comment = false;
+        self.merge_state.target = target_keys.first().cloned();
+        self.merge_state.mode = Some(MergePopupMode::Multiple {
             targets: target_keys,
             marked_count: targets.len(),
         });
-        self.merge_focus = MergeFocus::Body;
-        self.merge = TextArea::default();
+        self.merge_state.focus = MergeFocus::Body;
+        self.merge_state.body = TextArea::default();
     }
 
     pub(super) fn request_pr_list_refresh(&mut self) -> Result<(), &'static str> {
@@ -594,7 +594,7 @@ impl App {
             &self.local_repo.repo,
             &self.muted_prs,
         );
-        self.pr_version += 1;
+        self.versions.bump_prs();
         changed
     }
 }
@@ -723,7 +723,7 @@ mod tests {
             ));
             app.open_merge_popup_for_current_pr();
             app.open_draft_confirm_for_current_pr();
-            assert!(!app.merge_popup);
+            assert!(!app.merge_state.open);
             assert!(!app.draft_confirm);
         }
     }
@@ -853,7 +853,7 @@ mod tests {
 
         app.handle_key_list(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
 
-        assert!(app.merge_popup);
+        assert!(app.merge_state.open);
         assert!(app.flash_message.is_none());
     }
 
@@ -1403,13 +1403,13 @@ mod tests {
         });
         app.hide_muted = true;
         app.selected_index = 1;
-        let version = app.pr_version;
+        let version = app.versions.prs();
 
         app.handle_key_list(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
 
         assert!(app.muted_prs.contains(&2));
         assert_eq!(app.flash_message.as_ref().unwrap().0, "Muted");
-        assert_ne!(app.pr_version, version);
+        assert_ne!(app.versions.prs(), version);
         assert_eq!(app.selected_index, 0);
 
         app.hide_muted = false;
@@ -1433,7 +1433,7 @@ mod tests {
         app.hide_muted = true;
         app.marked_prs = [0, 1].into_iter().collect();
         app.selected_index = 1;
-        let version = app.pr_version;
+        let version = app.versions.prs();
 
         app.handle_key_list(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
 
@@ -1443,7 +1443,7 @@ mod tests {
         assert!(!app.muted_prs.contains(&4));
         assert!(app.marked_prs.is_empty());
         assert_eq!(app.flash_message.as_ref().unwrap().0, "Muted 2 PRs");
-        assert_ne!(app.pr_version, version);
+        assert_ne!(app.versions.prs(), version);
         assert_eq!(app.selected_index, 2);
     }
 
@@ -1750,7 +1750,7 @@ mod tests {
         app.pr_groups
             .assign(2, Some(crate::types::LATER_GROUP))
             .unwrap();
-        app.pr_version += 1;
+        app.versions.bump_prs();
         app.selected_index = 0;
 
         press_zf(&mut app);
@@ -1770,7 +1770,7 @@ mod tests {
         let mut app = list_test_app();
         app.pr_groups.assign(1, Some("Devices")).unwrap();
         app.pr_groups.create(crate::types::LATER_GROUP).unwrap();
-        app.pr_version += 1;
+        app.versions.bump_prs();
         let _ = app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
         let _ = app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
         assert_eq!(app.focused_pr_group(), Some("Devices"));
@@ -1795,7 +1795,7 @@ mod tests {
             .unwrap();
         app.pr_groups.create("Empty").unwrap();
         app.pr_groups.toggle_collapsed("Empty");
-        app.pr_version += 1;
+        app.versions.bump_prs();
         app.selected_index = 0;
 
         press_zf(&mut app);
@@ -1811,7 +1811,7 @@ mod tests {
     fn zf_does_not_fold_while_searching() {
         let mut app = list_test_app();
         app.pr_groups.assign(1, Some("Devices")).unwrap();
-        app.pr_version += 1;
+        app.versions.bump_prs();
         let _ = app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
         app.handle_paste("Devices");
         let _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -1826,7 +1826,7 @@ mod tests {
     fn m_in_any_section_returns_the_pr_to_ungrouped() {
         let mut app = list_test_app();
         app.pr_groups.assign(1, Some("Devices")).unwrap();
-        app.pr_version += 1;
+        app.versions.bump_prs();
 
         let _ = app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
         assert_eq!(app.pr_groups.group_of(1), None);
@@ -1852,7 +1852,7 @@ mod tests {
         app.pull_requests.push(second);
         app.pr_groups.assign(1, Some("Devices")).unwrap();
         app.pr_groups.assign(2, Some("Waiting CI")).unwrap();
-        app.pr_version += 1;
+        app.versions.bump_prs();
         app.selected_index = 0;
 
         press_zf(&mut app);
@@ -1879,7 +1879,7 @@ mod tests {
         app.pr_groups
             .assign(1, Some(crate::types::LATER_GROUP))
             .unwrap();
-        app.pr_version += 1;
+        app.versions.bump_prs();
 
         let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
         terminal
@@ -1937,7 +1937,7 @@ mod tests {
             .unwrap();
         app.pr_groups.toggle_collapsed(crate::types::LATER_GROUP);
         app.selected_index = 1;
-        app.pr_version += 1;
+        app.versions.bump_prs();
 
         let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
         terminal
@@ -1978,7 +1978,7 @@ mod tests {
             .assign(1, Some(crate::types::LATER_GROUP))
             .unwrap();
         app.pr_groups.toggle_collapsed(crate::types::LATER_GROUP);
-        app.pr_version += 1;
+        app.versions.bump_prs();
 
         let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
         terminal
@@ -2038,7 +2038,7 @@ mod tests {
         for open in ["merge", "draft", "actions", "url"] {
             let mut app = list_test_app();
             match open {
-                "merge" => app.merge_popup = true,
+                "merge" => app.merge_state.open = true,
                 "draft" => app.draft_confirm = true,
                 "actions" => app.list_action_popup = true,
                 _ => app.url_input_popup = true,
@@ -2085,7 +2085,7 @@ mod tests {
 
         assert!(app.close_confirm, "the close entry ran something else");
         assert!(!app.draft_confirm);
-        assert!(!app.merge_popup);
+        assert!(!app.merge_state.open);
         assert!(!app.list_action_popup);
         assert!(app.pending_action.is_none());
         assert_eq!(app.pull_requests[app.selected_index].number, 2);
@@ -2229,7 +2229,7 @@ mod tests {
             })
             .collect();
         app.selected_index = 0;
-        app.pr_version += 1;
+        app.versions.bump_prs();
 
         let half = (app.list_page_step() / 2).max(1);
         assert!(half > 0);
@@ -2314,9 +2314,9 @@ mod tests {
 
         app.handle_key_list(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
 
-        assert!(app.merge_popup);
+        assert!(app.merge_state.open);
         assert_eq!(
-            app.merge_popup_mode,
+            app.merge_state.mode,
             Some(MergePopupMode::Multiple {
                 targets: vec![("owner".into(), "repo".into(), 12)],
                 marked_count: 2,
@@ -2334,14 +2334,14 @@ mod tests {
 
         app.handle_key_list(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
 
-        assert!(!app.merge_popup);
+        assert!(!app.merge_state.open);
         assert_eq!(app.flash_message(), Some("#11: Cannot merge: PR is draft"));
 
         app.pull_requests[0].draft = false;
         app.pull_requests[1].auto_merge_enabled = true;
         app.handle_key_list(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
 
-        assert!(!app.merge_popup);
+        assert!(!app.merge_state.open);
         assert_eq!(
             app.flash_message(),
             Some("#12: auto-merge is already enabled")

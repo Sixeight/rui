@@ -191,7 +191,7 @@ impl App {
             };
             was
         };
-        self.file_version += 1;
+        self.versions.bump_files();
 
         if let Some(ref node_id) = self.pr_node_id {
             let node_id = node_id.clone();
@@ -253,8 +253,8 @@ impl App {
             self.review_summary_selected = 0;
             self.review_summary_scroll.set(0);
         } else {
-            self.submit_popup = true;
-            self.submit_focus = SubmitFocus::Body;
+            self.submit_state.open = true;
+            self.submit_state.focus = SubmitFocus::Body;
         }
     }
 
@@ -262,7 +262,7 @@ impl App {
         if self.review.reviewing {
             self.editing_pending_comment = None;
             self.review.cancel();
-            self.comments_version += 1;
+            self.versions.bump_comments();
         }
     }
 
@@ -274,9 +274,9 @@ impl App {
             ));
             return;
         }
-        self.submit_event = ReviewEvent::Approve;
-        self.submit_focus = SubmitFocus::Body;
-        self.submit_popup = true;
+        self.submit_state.event = ReviewEvent::Approve;
+        self.submit_state.focus = SubmitFocus::Body;
+        self.submit_state.open = true;
     }
 
     pub(super) fn open_draft_confirm_for_current_pr(&mut self) {
@@ -391,21 +391,21 @@ impl App {
     }
 
     pub(super) fn toggle_comment_list_popup(&mut self) {
-        self.comment_list_open = !self.comment_list_open;
-        self.comment_list_index = 0;
-        self.comment_list_scroll = 0;
-        self.comment_list_filter = CommentListFilter::All;
-        self.comment_detail_max_scroll_index.set(usize::MAX);
-        self.discussion_list_h_scroll = 0;
-        self.discussion_pane_focus = DiscussionPaneFocus::List;
+        self.comment_list.open = !self.comment_list.open;
+        self.comment_list.index = 0;
+        self.comment_list.scroll = 0;
+        self.comment_list.filter = CommentListFilter::All;
+        self.comment_list.detail_max_scroll_index.set(usize::MAX);
+        self.comment_list.list_h_scroll = 0;
+        self.comment_list.pane_focus = DiscussionPaneFocus::List;
     }
 
     pub(super) fn toggle_checks_panel(&mut self) {
         if self.local_mode {
             return;
         }
-        if self.ci_popup_open {
-            self.ci_popup_open = false;
+        if self.ci_popup.open {
+            self.ci_popup.open = false;
             return;
         }
         let Screen::Review(idx) = self.screen else {
@@ -415,22 +415,22 @@ impl App {
             return;
         }
         self.close_markdown_preview();
-        self.ci_popup_open = true;
+        self.ci_popup.open = true;
         self.ci_summary_refresh = true;
-        self.ci_search.cancel();
-        self.ci_popup_index = self
+        self.ci_popup.search.cancel();
+        self.ci_popup.index = self
             .visible_ci_check_indices()
             .first()
             .copied()
             .unwrap_or(0);
-        self.ci_annotation_scroll = 0;
-        self.ci_detail_pending_scroll.set(None);
-        self.ci_detail_end_offset.set(None);
+        self.ci_popup.annotation_scroll = 0;
+        self.ci_popup.detail_pending_scroll.set(None);
+        self.ci_popup.detail_end_offset.set(None);
         self.set_ci_detail_cursor(0);
-        self.ci_detail_pending_focus_group.set(None);
-        self.ci_detail_max_scroll_index.set(usize::MAX);
-        self.discussion_list_h_scroll = 0;
-        self.discussion_pane_focus = DiscussionPaneFocus::List;
+        self.ci_popup.detail_pending_focus_group.set(None);
+        self.ci_popup.detail_max_scroll_index.set(usize::MAX);
+        self.comment_list.list_h_scroll = 0;
+        self.comment_list.pane_focus = DiscussionPaneFocus::List;
     }
 
     pub(super) fn set_local_diff_mode(&mut self, mode: local::LocalDiffMode) {
@@ -557,7 +557,7 @@ impl App {
         self.diff_files.clear();
         self.commit_diff_files = None;
         self.commit_moved_code = None;
-        self.file_version += 1;
+        self.versions.bump_files();
         self.commit_range = CommitRange::All;
         self.commit_selector_open = false;
         self.commit_selector_index = 0;
@@ -592,7 +592,7 @@ impl App {
         self.file_list_view_mode = FileListViewMode::default();
         self.review.cancel();
         self.clear_pending_prefix();
-        self.comments_version += 1;
+        self.versions.bump_comments();
         self.raw_diff_cache = None;
         self.raw_diff_loading = false;
         self.clear_pending_prefix();

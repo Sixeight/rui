@@ -4,10 +4,14 @@ mod checks;
 mod code_owners;
 mod comments;
 mod commits;
+mod diff;
 mod fetch;
+mod gitattributes;
+mod graphql;
 mod history;
 mod http;
 mod labels;
+mod media;
 mod pr_titles;
 
 pub(crate) use cache::pr_cache_path;
@@ -31,17 +35,19 @@ pub use comments::{
     toggle_pr_draft, unmark_file_viewed, unresolve_review_thread, update_pr_branch,
 };
 pub use commits::{fetch_after_post, fetch_all_diff_data, fetch_compare_files};
-#[allow(unused_imports)]
-pub use fetch::fetch_generated_patterns;
-pub(crate) use fetch::parse_linguist_patterns;
+pub use diff::{fetch_diff_files, fetch_raw_diff};
 pub use fetch::{
-    PrListFetch, RateLimit, RemoteMedia, fetch_blob_content, fetch_closed_pr_numbers,
-    fetch_diff_files, fetch_linguist_patterns, fetch_pr_details, fetch_pr_merged, fetch_raw_diff,
-    fetch_remote_media, fetch_review_requests_with_cache, fetch_single_pr,
-    fetch_unresolved_review_thread_counts, is_documentation_by_attrs, is_generated_by_attrs,
-    is_generated_path,
+    PrListFetch, RateLimit, fetch_closed_pr_numbers, fetch_pr_details, fetch_pr_merged,
+    fetch_review_requests_with_cache, fetch_single_pr, fetch_unresolved_review_thread_counts,
+};
+#[allow(unused_imports)]
+pub use gitattributes::fetch_generated_patterns;
+pub(crate) use gitattributes::parse_linguist_patterns;
+pub use gitattributes::{
+    fetch_linguist_patterns, is_documentation_by_attrs, is_generated_by_attrs, is_generated_path,
 };
 pub use labels::{fetch_repo_labels, set_pr_labels};
+pub use media::{RemoteMedia, fetch_blob_content, fetch_remote_media};
 pub use pr_titles::fetch_pr_titles;
 
 use std::collections::HashMap;

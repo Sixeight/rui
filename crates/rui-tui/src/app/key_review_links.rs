@@ -19,18 +19,19 @@ impl App {
     }
 
     fn current_ci_detail_scroll(&self) -> usize {
-        self.ci_detail_pending_scroll
+        self.ci_popup
+            .detail_pending_scroll
             .get()
-            .unwrap_or(self.ci_annotation_scroll)
+            .unwrap_or(self.ci_popup.annotation_scroll)
     }
 
     fn set_ci_detail_scroll(&mut self, scroll: usize) {
-        self.ci_detail_end_offset.set(None);
+        self.ci_popup.detail_end_offset.set(None);
         if let Some(max_scroll) = self.cached_ci_detail_max_scroll() {
-            self.ci_annotation_scroll = scroll.min(max_scroll);
-            self.ci_detail_pending_scroll.set(None);
+            self.ci_popup.annotation_scroll = scroll.min(max_scroll);
+            self.ci_popup.detail_pending_scroll.set(None);
         } else {
-            self.ci_detail_pending_scroll.set(Some(scroll));
+            self.ci_popup.detail_pending_scroll.set(Some(scroll));
         }
     }
 
@@ -244,7 +245,8 @@ impl App {
         }
 
         let url = self.conversation_media_url_at_cursor()?;
-        self.image_cache
+        self.images
+            .cache
             .borrow_mut()
             .peek(&url)
             .is_some_and(|state| matches!(state, ImageState::Loaded(_)))
@@ -253,7 +255,7 @@ impl App {
 
     pub(super) fn zoom_selected_conversation_image(&mut self) -> bool {
         if let Some(url) = self.selected_loaded_conversation_image_url() {
-            self.image_viewer_url = Some(url);
+            self.images.viewer_url = Some(url);
             return true;
         }
         false
@@ -306,12 +308,12 @@ impl App {
     }
 
     fn select_ci_check(&mut self, index: usize) {
-        self.ci_popup_index = index;
-        self.ci_annotation_scroll = 0;
-        self.ci_detail_pending_scroll.set(None);
-        self.ci_detail_end_offset.set(None);
+        self.ci_popup.index = index;
+        self.ci_popup.annotation_scroll = 0;
+        self.ci_popup.detail_pending_scroll.set(None);
+        self.ci_popup.detail_end_offset.set(None);
         self.set_ci_detail_cursor(0);
-        self.ci_detail_pending_focus_group.set(None);
+        self.ci_popup.detail_pending_focus_group.set(None);
         self.clear_ci_log_render_meta();
     }
 
@@ -324,15 +326,15 @@ impl App {
             0
         };
         if total_check_count == 0 {
-            self.ci_popup_open = false;
+            self.ci_popup.open = false;
             return;
         }
-        if self.ci_search.editing {
+        if self.ci_popup.search.editing {
             match key.code {
-                KeyCode::Esc => self.ci_search.cancel(),
-                KeyCode::Enter => self.ci_search.stop_editing(),
+                KeyCode::Esc => self.ci_popup.search.cancel(),
+                KeyCode::Enter => self.ci_popup.search.stop_editing(),
                 _ => {
-                    self.ci_search.text.input(key);
+                    self.ci_popup.search.text.input(key);
                     self.ensure_ci_selection_is_visible();
                 }
             }
@@ -340,12 +342,12 @@ impl App {
         }
         match key.code {
             KeyCode::Char('/') => {
-                self.ci_search.start_editing();
+                self.ci_popup.search.start_editing();
                 self.ensure_ci_selection_is_visible();
                 return;
             }
-            KeyCode::Esc if !self.ci_search.query().is_empty() => {
-                self.ci_search.cancel();
+            KeyCode::Esc if !self.ci_popup.search.query().is_empty() => {
+                self.ci_popup.search.cancel();
                 self.ensure_ci_selection_is_visible();
                 return;
             }
@@ -355,18 +357,18 @@ impl App {
         let check_count = visible_checks.len();
         if visible_checks.is_empty() {
             if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
-                self.ci_search.cancel();
-                self.ci_popup_open = false;
+                self.ci_popup.search.cancel();
+                self.ci_popup.open = false;
             }
             return;
         }
-        if self.discussion_pane_focus == DiscussionPaneFocus::List {
+        if self.comment_list.pane_focus == DiscussionPaneFocus::List {
             let position = visible_checks
                 .iter()
-                .position(|&index| index == self.ci_popup_index)
+                .position(|&index| index == self.ci_popup.index)
                 .unwrap_or(0);
             if let Some(target) = self.popup_list_target(key, position, check_count) {
-                if visible_checks[target] != self.ci_popup_index {
+                if visible_checks[target] != self.ci_popup.index {
                     self.select_ci_check(visible_checks[target]);
                 }
                 return;
@@ -377,18 +379,18 @@ impl App {
             .contains(crossterm::event::KeyModifiers::CONTROL)
         {
             // Detail focus: move the cursor by page/half-page (vim-like).
-            if self.discussion_pane_focus == DiscussionPaneFocus::Detail
+            if self.comment_list.pane_focus == DiscussionPaneFocus::Detail
                 && let Some(delta) = self.ci_detail_page_delta(key)
             {
-                self.ci_detail_end_offset.set(None);
+                self.ci_popup.detail_end_offset.set(None);
                 self.move_ci_detail_cursor(delta);
                 return;
             }
-            if let Some(offset) = self.ci_detail_end_offset.get() {
+            if let Some(offset) = self.ci_popup.detail_end_offset.get() {
                 if let Some(max_scroll) = self.cached_ci_detail_max_scroll() {
-                    self.ci_annotation_scroll = max_scroll.saturating_sub(offset);
-                    self.ci_detail_pending_scroll.set(None);
-                    self.ci_detail_end_offset.set(None);
+                    self.ci_popup.annotation_scroll = max_scroll.saturating_sub(offset);
+                    self.ci_popup.detail_pending_scroll.set(None);
+                    self.ci_popup.detail_end_offset.set(None);
                 } else {
                     let next_offset = match key.code {
                         KeyCode::Char('d') | KeyCode::Char('f') => self
@@ -400,7 +402,7 @@ impl App {
                         _ => None,
                     };
                     if let Some(next_offset) = next_offset {
-                        self.ci_detail_end_offset.set(Some(next_offset));
+                        self.ci_popup.detail_end_offset.set(Some(next_offset));
                         return;
                     }
                 }
@@ -417,22 +419,22 @@ impl App {
         if self.handle_discussion_pane_focus_key(key.code) {
             return;
         }
-        if self.discussion_pane_focus == DiscussionPaneFocus::Detail {
+        if self.comment_list.pane_focus == DiscussionPaneFocus::Detail {
             if key.code == KeyCode::Char('G') {
                 self.clear_pending_prefix();
                 self.flash_message = None;
-                self.ci_detail_end_offset.set(None);
+                self.ci_popup.detail_end_offset.set(None);
                 let meta_len = self.ci_log_line_meta().len();
                 if meta_len > 0 {
                     self.set_ci_detail_cursor(meta_len - 1);
                     self.ensure_ci_detail_cursor_visible();
                 } else if let Some(max_scroll) = self.cached_ci_detail_max_scroll() {
-                    self.ci_annotation_scroll = max_scroll;
-                    self.ci_detail_pending_scroll.set(None);
+                    self.ci_popup.annotation_scroll = max_scroll;
+                    self.ci_popup.detail_pending_scroll.set(None);
                 } else {
-                    self.ci_annotation_scroll = 0;
-                    self.ci_detail_pending_scroll.set(None);
-                    self.ci_detail_end_offset.set(Some(0));
+                    self.ci_popup.annotation_scroll = 0;
+                    self.ci_popup.detail_pending_scroll.set(None);
+                    self.ci_popup.detail_end_offset.set(Some(0));
                 }
                 return;
             }
@@ -441,7 +443,7 @@ impl App {
             let jump_pending = self.pending_prefix == Some(PendingPrefix::Jump);
             if let Some(scroll) = self.discussion_jump_value(key.code, current_scroll, max_scroll) {
                 if key.code != KeyCode::Char('g') || jump_pending {
-                    self.ci_detail_end_offset.set(None);
+                    self.ci_popup.detail_end_offset.set(None);
                     if jump_pending {
                         self.set_ci_detail_cursor(0);
                         self.set_ci_detail_scroll(0);
@@ -454,8 +456,9 @@ impl App {
             }
             match key.code {
                 KeyCode::Char('j') | KeyCode::Down => {
-                    if let Some(offset) = self.ci_detail_end_offset.get() {
-                        self.ci_detail_end_offset
+                    if let Some(offset) = self.ci_popup.detail_end_offset.get() {
+                        self.ci_popup
+                            .detail_end_offset
                             .set(Some(offset.saturating_sub(1)));
                         self.clamp_ci_detail_cursor_into_viewport();
                     } else {
@@ -464,8 +467,9 @@ impl App {
                     return;
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
-                    if let Some(offset) = self.ci_detail_end_offset.get() {
-                        self.ci_detail_end_offset
+                    if let Some(offset) = self.ci_popup.detail_end_offset.get() {
+                        self.ci_popup
+                            .detail_end_offset
                             .set(Some(offset.saturating_add(1)));
                         self.clamp_ci_detail_cursor_into_viewport();
                     } else {
@@ -478,8 +482,9 @@ impl App {
         }
         match key.code {
             KeyCode::Char('J') => {
-                if let Some(offset) = self.ci_detail_end_offset.get() {
-                    self.ci_detail_end_offset
+                if let Some(offset) = self.ci_popup.detail_end_offset.get() {
+                    self.ci_popup
+                        .detail_end_offset
                         .set(Some(offset.saturating_sub(1)));
                 } else {
                     let max_scroll = self.current_ci_detail_max_scroll();
@@ -493,8 +498,9 @@ impl App {
                 self.clamp_ci_detail_cursor_into_viewport();
             }
             KeyCode::Char('K') => {
-                if let Some(offset) = self.ci_detail_end_offset.get() {
-                    self.ci_detail_end_offset
+                if let Some(offset) = self.ci_popup.detail_end_offset.get() {
+                    self.ci_popup
+                        .detail_end_offset
                         .set(Some(offset.saturating_add(1)));
                 } else {
                     let max_scroll = self.current_ci_detail_max_scroll();
@@ -506,11 +512,11 @@ impl App {
                 }
                 self.clamp_ci_detail_cursor_into_viewport();
             }
-            KeyCode::Left if self.discussion_pane_focus == DiscussionPaneFocus::List => {
-                self.discussion_list_h_scroll = self.discussion_list_h_scroll.saturating_sub(8);
+            KeyCode::Left if self.comment_list.pane_focus == DiscussionPaneFocus::List => {
+                self.comment_list.list_h_scroll = self.comment_list.list_h_scroll.saturating_sub(8);
             }
-            KeyCode::Right if self.discussion_pane_focus == DiscussionPaneFocus::List => {
-                self.discussion_list_h_scroll = self.discussion_list_h_scroll.saturating_add(8);
+            KeyCode::Right if self.comment_list.pane_focus == DiscussionPaneFocus::List => {
+                self.comment_list.list_h_scroll = self.comment_list.list_h_scroll.saturating_add(8);
             }
             KeyCode::Char('o') => {
                 self.open_selected_ci_run();
@@ -521,30 +527,30 @@ impl App {
             KeyCode::Char('L') => {
                 self.fetch_selected_ci_log();
             }
-            KeyCode::Char('a') if self.discussion_pane_focus == DiscussionPaneFocus::Detail => {
+            KeyCode::Char('a') if self.comment_list.pane_focus == DiscussionPaneFocus::Detail => {
                 self.toggle_ci_log_group_at_cursor();
             }
-            KeyCode::Char('O') if self.discussion_pane_focus == DiscussionPaneFocus::Detail => {
+            KeyCode::Char('O') if self.comment_list.pane_focus == DiscussionPaneFocus::Detail => {
                 self.expand_all_ci_log_groups();
             }
-            KeyCode::Char('c') if self.discussion_pane_focus == DiscussionPaneFocus::Detail => {
+            KeyCode::Char('c') if self.comment_list.pane_focus == DiscussionPaneFocus::Detail => {
                 self.reset_ci_log_fold_smart();
             }
-            KeyCode::Char('{') if self.discussion_pane_focus == DiscussionPaneFocus::Detail => {
+            KeyCode::Char('{') if self.comment_list.pane_focus == DiscussionPaneFocus::Detail => {
                 self.jump_ci_log_group_header(false);
             }
-            KeyCode::Char('}') if self.discussion_pane_focus == DiscussionPaneFocus::Detail => {
+            KeyCode::Char('}') if self.comment_list.pane_focus == DiscussionPaneFocus::Detail => {
                 self.jump_ci_log_group_header(true);
             }
-            KeyCode::Char('[') if self.discussion_pane_focus == DiscussionPaneFocus::Detail => {
+            KeyCode::Char('[') if self.comment_list.pane_focus == DiscussionPaneFocus::Detail => {
                 self.jump_ci_log_issue(false);
             }
-            KeyCode::Char(']') if self.discussion_pane_focus == DiscussionPaneFocus::Detail => {
+            KeyCode::Char(']') if self.comment_list.pane_focus == DiscussionPaneFocus::Detail => {
                 self.jump_ci_log_issue(true);
             }
             KeyCode::Esc | KeyCode::Char('q') => {
-                self.ci_search.cancel();
-                self.ci_popup_open = false;
+                self.ci_popup.search.cancel();
+                self.ci_popup.open = false;
             }
             _ => {}
         }
@@ -552,11 +558,11 @@ impl App {
 
     pub(super) fn ensure_ci_selection_is_visible(&mut self) {
         let visible = self.visible_ci_check_indices();
-        if !visible.contains(&self.ci_popup_index)
+        if !visible.contains(&self.ci_popup.index)
             && let Some(&index) = visible.first()
         {
-            self.ci_popup_index = index;
-            self.ci_annotation_scroll = 0;
+            self.ci_popup.index = index;
+            self.ci_popup.annotation_scroll = 0;
             self.set_ci_detail_cursor(0);
             self.clear_ci_log_render_meta();
         }
@@ -568,7 +574,7 @@ impl App {
         };
         let pr = self.pull_requests.get(*idx)?;
         pr.check_runs
-            .get(self.ci_popup_index)
+            .get(self.ci_popup.index)
             .map(|run| run.details_url.clone())
     }
 
@@ -581,10 +587,10 @@ impl App {
         let Some(group_id) = crate::ui::review_view::ci_log::group_id_at_line(&meta, cursor) else {
             return;
         };
-        let smart = self.ci_log_smart_expanded.take();
+        let smart = self.ci_popup.log_smart_expanded.take();
         let fold = self.ci_log_fold_state(&url);
         let next = crate::ui::review_view::ci_log::toggle_group(&fold, &smart, group_id);
-        self.ci_log_smart_expanded.set(smart);
+        self.ci_popup.log_smart_expanded.set(smart);
         self.request_ci_detail_focus_group(group_id);
         self.set_ci_log_fold_state(&url, next);
     }
@@ -593,12 +599,12 @@ impl App {
         let Some(url) = self.selected_ci_details_url() else {
             return;
         };
-        let all = self.ci_log_all_group_ids.take();
+        let all = self.ci_popup.log_all_group_ids.take();
         self.set_ci_log_fold_state(
             &url,
             crate::ui::review_view::ci_log::CiLogFoldState::Manual(all.clone()),
         );
-        self.ci_log_all_group_ids.set(all);
+        self.ci_popup.log_all_group_ids.set(all);
     }
 
     fn reset_ci_log_fold_smart(&mut self) {
@@ -713,12 +719,12 @@ impl App {
     }
 
     fn set_url_selector_items(&mut self, items: Vec<UrlSelectorItem>) {
-        self.url_selector_urls = items;
-        self.url_selector_index = 0;
-        self.url_selector_search.clear();
-        self.url_selector_searching = false;
+        self.code_nav.url_selector_urls = items;
+        self.code_nav.url_selector_index = 0;
+        self.code_nav.url_selector_search.clear();
+        self.code_nav.url_selector_searching = false;
         self.set_popup_list_scroll(0);
-        self.url_selector_open = true;
+        self.code_nav.url_selector_open = true;
     }
 
     pub(super) fn build_commit_selector_items(&self, body: &str) -> Vec<UrlSelectorItem> {
@@ -789,7 +795,7 @@ impl App {
                 }
             }
             UrlSelectorAction::SelectCommit(index) => {
-                self.comment_list_open = false;
+                self.comment_list.open = false;
                 self.pr_panel_view = PrPanelView::None;
                 self.commit_range = CommitRange::Single(*index);
                 self.pending_action = Some(PendingAction::FetchCommitDiff);
@@ -800,7 +806,7 @@ impl App {
     fn open_selected_ci_run(&self) {
         if let Screen::Review(idx) = &self.screen
             && let Some(pr) = self.pull_requests.get(*idx)
-            && let Some(run) = pr.check_runs.get(self.ci_popup_index)
+            && let Some(run) = pr.check_runs.get(self.ci_popup.index)
             && !run.details_url.is_empty()
         {
             open_in_browser(&run.details_url);
@@ -810,7 +816,7 @@ impl App {
     fn rerun_selected_ci(&mut self) {
         if let Screen::Review(idx) = &self.screen
             && let Some(pr) = self.pull_requests.get(*idx)
-            && let Some(run) = pr.check_runs.get(self.ci_popup_index)
+            && let Some(run) = pr.check_runs.get(self.ci_popup.index)
         {
             if run.details_url.is_empty() {
                 self.flash_message = Some(("No CI details URL".to_string(), self.tick_count + 30));
@@ -841,7 +847,7 @@ impl App {
                 return None;
             };
             let pr = self.pull_requests.get(idx)?;
-            let run = pr.check_runs.get(self.ci_popup_index)?;
+            let run = pr.check_runs.get(self.ci_popup.index)?;
             Some((
                 pr.owner.clone(),
                 pr.repo.clone(),
@@ -1052,8 +1058,8 @@ mod tests {
 
         app.open_review_target();
 
-        assert!(app.url_selector_open);
-        assert!(app.url_selector_urls.iter().any(|item| {
+        assert!(app.code_nav.url_selector_open);
+        assert!(app.code_nav.url_selector_urls.iter().any(|item| {
             item.label == "Commit abcdef1 — Fix the parser"
                 && item.action == UrlSelectorAction::SelectCommit(0)
         }));
@@ -1080,8 +1086,8 @@ mod tests {
     #[test]
     fn url_selector_search_opens_the_matching_target() {
         let mut app = App::new_test(test_local_repo());
-        app.url_selector_open = true;
-        app.url_selector_urls = vec![
+        app.code_nav.url_selector_open = true;
+        app.code_nav.url_selector_urls = vec![
             UrlSelectorItem {
                 label: "Commit first change".into(),
                 display_value: "aaaaaaaa".into(),
@@ -1104,14 +1110,14 @@ mod tests {
         app.handle_url_selector_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
         assert_eq!(app.commit_range, CommitRange::Single(2));
-        assert!(!app.url_selector_open);
+        assert!(!app.code_nav.url_selector_open);
     }
 
     #[test]
     fn url_selector_search_can_be_cleared_before_selecting() {
         let mut app = App::new_test(test_local_repo());
-        app.url_selector_open = true;
-        app.url_selector_urls = vec![
+        app.code_nav.url_selector_open = true;
+        app.code_nav.url_selector_urls = vec![
             UrlSelectorItem {
                 label: "First change".into(),
                 display_value: "aaaaaaaa".into(),
@@ -1128,7 +1134,7 @@ mod tests {
         app.handle_url_selector_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
         app.handle_url_selector_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(
-            app.url_selector_open,
+            app.code_nav.url_selector_open,
             "no-match Enter should keep the selector open"
         );
 
@@ -1140,7 +1146,7 @@ mod tests {
         app.handle_url_selector_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
         assert_eq!(app.commit_range, CommitRange::Single(2));
-        assert!(!app.url_selector_open);
+        assert!(!app.code_nav.url_selector_open);
     }
 
     #[test]
@@ -1195,10 +1201,10 @@ mod tests {
 
         app.open_review_target();
 
-        assert!(app.url_selector_open);
-        assert_eq!(app.url_selector_urls.len(), 2);
-        assert_eq!(app.url_selector_urls[0].label, "Current file");
-        assert_eq!(app.url_selector_urls[1].label, "Current file (mo)");
+        assert!(app.code_nav.url_selector_open);
+        assert_eq!(app.code_nav.url_selector_urls.len(), 2);
+        assert_eq!(app.code_nav.url_selector_urls[0].label, "Current file");
+        assert_eq!(app.code_nav.url_selector_urls[1].label, "Current file (mo)");
     }
 
     #[test]
@@ -1225,7 +1231,7 @@ mod tests {
             },
         ]);
         for url in ["left", "right"] {
-            app.image_cache.borrow_mut().insert(
+            app.images.cache.borrow_mut().insert(
                 url.into(),
                 ImageState::Loaded(Box::new(LoadedImage::new(image::DynamicImage::new_rgba8(
                     10, 10,
@@ -1241,15 +1247,15 @@ mod tests {
             crossterm::event::KeyModifiers::NONE,
         ));
         app.zoom_selected_conversation_image();
-        assert_eq!(app.image_viewer_url.as_deref(), Some("right"));
-        app.image_viewer_url = None;
+        assert_eq!(app.images.viewer_url.as_deref(), Some("right"));
+        app.images.viewer_url = None;
         app.handle_key_review(crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Char('h'),
             crossterm::event::KeyModifiers::NONE,
         ));
         app.zoom_selected_conversation_image();
-        assert_eq!(app.image_viewer_url.as_deref(), Some("left"));
-        app.image_viewer_url = None;
+        assert_eq!(app.images.viewer_url.as_deref(), Some("left"));
+        app.images.viewer_url = None;
         assert!(app.move_conversation_image(true));
         app.diff_cursor = 7;
         assert_eq!(
@@ -1301,7 +1307,7 @@ mod tests {
     #[test]
     fn comment_list_unifies_inline_threads_pr_comments_and_reviews_with_filter() {
         let mut app = App::new_test(test_local_repo());
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         app.diff_comments = std::sync::Arc::new(std::collections::HashMap::from([(
             "src/lib.rs".into(),
             vec![crate::types::CommentThread {
@@ -1403,7 +1409,7 @@ mod tests {
     #[test]
     fn comment_list_s_and_shift_s_cycle_sort_key_and_direction_and_reorder_items() {
         let mut app = App::new_test(test_local_repo());
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         app.hide_resolved_comments = false;
 
         let make_comment = |id: u64, created_at: &str, path: &str, line: Option<u64>| {
@@ -1497,13 +1503,13 @@ mod tests {
         );
 
         // Shift+S -> Created Desc (resets index & scroll)
-        app.comment_list_index = 2;
-        app.comment_list_scroll = 5;
+        app.comment_list.index = 2;
+        app.comment_list.scroll = 5;
         app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
         assert_eq!(app.comment_list_sort_key(), CommentSortKey::Created);
         assert_eq!(app.comment_list_sort_dir(), SortDir::Desc);
-        assert_eq!(app.comment_list_index, 0);
-        assert_eq!(app.comment_list_scroll, 0);
+        assert_eq!(app.comment_list.index, 0);
+        assert_eq!(app.comment_list.scroll, 0);
         assert_eq!(
             app.flash_message.as_ref().map(|m| m.0.as_str()),
             Some("Comments sort: created↓")
@@ -1565,9 +1571,9 @@ mod tests {
 
         // Reopening the popup preserves the chosen sort order.
         app.toggle_comment_list_popup();
-        assert!(!app.comment_list_open);
+        assert!(!app.comment_list.open);
         app.toggle_comment_list_popup();
-        assert!(app.comment_list_open);
+        assert!(app.comment_list.open);
         assert_eq!(app.comment_list_sort_key(), CommentSortKey::Unresolved);
         assert_eq!(app.comment_list_sort_dir(), SortDir::Desc);
 
@@ -1644,7 +1650,7 @@ mod tests {
     #[test]
     fn comment_list_pr_comment_supports_quote_reply_minimize_reaction_and_enter_focus() {
         let mut app = App::new_test(test_local_repo());
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         app.pr_comments = std::sync::Arc::new(vec![test_pr_comment(
             Some(7),
             "bob",
@@ -1655,7 +1661,7 @@ mod tests {
 
         // Enter on PR comment focuses Discussion detail pane without closing
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(app.comment_list_open);
+        assert!(app.comment_list.open);
         assert!(app.discussion_detail_focused());
 
         // + opens reaction selector on top of Comments
@@ -1667,7 +1673,7 @@ mod tests {
         );
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.reaction_selector_open);
-        assert!(app.comment_list_open);
+        assert!(app.comment_list.open);
 
         // m minimizes PR comment via node_id
         app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
@@ -1678,7 +1684,7 @@ mod tests {
 
         // r starts a quoted PR-level reply
         app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
-        assert!(!app.comment_list_open);
+        assert!(!app.comment_list.open);
         assert!(app.comment_editing);
         assert_eq!(app.comment_target, CommentTarget::PrLevel);
         let body = app.comment.lines().join("\n");
@@ -1692,7 +1698,7 @@ mod tests {
         app.screen = Screen::Review(0);
         app.pull_requests
             .push(PullRequest::for_test("review-owner", "review-repo", 123));
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         app.pr_comments = std::sync::Arc::new(vec![test_pr_comment(
             Some(2),
             "bob",
@@ -1700,15 +1706,16 @@ mod tests {
             PrCommentType::IssueComment,
             "2026-07-12T01:00:00Z",
         )]);
-        app.comment_list_scroll = 4;
-        app.discussion_pane_focus = DiscussionPaneFocus::Detail;
+        app.comment_list.scroll = 4;
+        app.comment_list.pane_focus = DiscussionPaneFocus::Detail;
 
         app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
 
-        assert!(app.url_selector_open);
-        assert!(app.comment_list_open);
+        assert!(app.code_nav.url_selector_open);
+        assert!(app.comment_list.open);
         assert_eq!(
-            app.url_selector_urls
+            app.code_nav
+                .url_selector_urls
                 .iter()
                 .map(|item| (item.label.as_str(), item.display_value.as_str()))
                 .collect::<Vec<_>>(),
@@ -1736,10 +1743,10 @@ mod tests {
         assert!(text.contains("example.com/claude"));
 
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(!app.url_selector_open);
-        assert!(app.comment_list_open);
-        assert_eq!(app.comment_list_scroll, 4);
-        assert_eq!(app.discussion_pane_focus, DiscussionPaneFocus::Detail);
+        assert!(!app.code_nav.url_selector_open);
+        assert!(app.comment_list.open);
+        assert_eq!(app.comment_list.scroll, 4);
+        assert_eq!(app.comment_list.pane_focus, DiscussionPaneFocus::Detail);
     }
 
     #[test]
@@ -1760,10 +1767,10 @@ mod tests {
         app.pull_requests.push(pr);
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.discussion_list_h_scroll, 8);
+        assert_eq!(app.comment_list.list_h_scroll, 8);
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-        assert_eq!(app.discussion_list_h_scroll, 0);
+        assert_eq!(app.comment_list.list_h_scroll, 0);
     }
 
     #[test]
@@ -1784,16 +1791,16 @@ mod tests {
             });
         }
         app.pull_requests.push(pr);
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         let order = app.visible_ci_check_indices();
-        let position = |app: &App| order.iter().position(|&i| i == app.ci_popup_index).unwrap();
-        app.ci_popup_index = order[0];
-        app.ci_annotation_scroll = 3;
+        let position = |app: &App| order.iter().position(|&i| i == app.ci_popup.index).unwrap();
+        app.ci_popup.index = order[0];
+        app.ci_popup.annotation_scroll = 3;
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
         let half_page = position(&app);
         assert!(half_page > 0);
-        assert_eq!(app.ci_annotation_scroll, 0);
+        assert_eq!(app.ci_popup.annotation_scroll, 0);
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
         assert_eq!(position(&app), 0);
@@ -1827,7 +1834,7 @@ mod tests {
             output_summary: String::new(),
         });
         app.pull_requests.push(pr);
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         app.cache_ci_log(
             details_url.into(),
             CiLogState::Loaded(std::sync::Arc::new(long_ci_log_body(100))),
@@ -1874,7 +1881,7 @@ mod tests {
             details_url.into(),
             CiLogState::Loaded(std::sync::Arc::new(long_ci_log_body(100))),
         );
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         render_ci_popup(&app);
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
 
@@ -1882,11 +1889,11 @@ mod tests {
         assert!(max_scroll > 1);
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE));
-        assert_eq!(app.ci_annotation_scroll, max_scroll);
+        assert_eq!(app.ci_popup.annotation_scroll, max_scroll);
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('J'), KeyModifiers::SHIFT));
-        assert_eq!(app.ci_annotation_scroll, max_scroll);
+        assert_eq!(app.ci_popup.annotation_scroll, max_scroll);
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('K'), KeyModifiers::SHIFT));
-        assert_eq!(app.ci_annotation_scroll, max_scroll - 1);
+        assert_eq!(app.ci_popup.annotation_scroll, max_scroll - 1);
     }
 
     #[test]
@@ -1913,7 +1920,7 @@ mod tests {
             second_url.into(),
             CiLogState::Loaded(std::sync::Arc::new(long_ci_log_body(100))),
         );
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         render_ci_popup(&app);
         assert_eq!(app.ci_detail_max_scroll(), 0);
 
@@ -1966,7 +1973,7 @@ mod tests {
             second_url.into(),
             CiLogState::Loaded(std::sync::Arc::new(long_ci_log_body(100))),
         );
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         render_ci_popup(&app);
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
@@ -2003,21 +2010,21 @@ mod tests {
             })
             .collect();
         app.pull_requests.push(pr);
-        app.ci_popup_index = 1;
-        app.ci_annotation_scroll = 4;
+        app.ci_popup.index = 1;
+        app.ci_popup.annotation_scroll = 4;
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
-        assert_eq!(app.ci_popup_index, 0);
-        assert_eq!(app.ci_annotation_scroll, 0);
+        assert_eq!(app.ci_popup.index, 0);
+        assert_eq!(app.ci_popup.annotation_scroll, 0);
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE));
-        assert_eq!(app.ci_popup_index, 2);
+        assert_eq!(app.ci_popup.index, 2);
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
-        assert_eq!(app.ci_popup_index, 2);
-        assert_eq!(app.ci_annotation_scroll, 0);
+        assert_eq!(app.ci_popup.index, 2);
+        assert_eq!(app.ci_popup.annotation_scroll, 0);
     }
 
     #[test]
@@ -2039,28 +2046,28 @@ mod tests {
             })
             .collect();
         app.pull_requests.push(pr);
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
         for character in "test".chars() {
             app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
         }
 
-        assert!(app.ci_search.editing);
-        assert_eq!(app.ci_search.query(), "test");
+        assert!(app.ci_popup.search.editing);
+        assert_eq!(app.ci_popup.search.query(), "test");
         assert_eq!(app.visible_ci_check_indices(), vec![1, 2]);
-        assert_eq!(app.ci_popup_index, 1);
+        assert_eq!(app.ci_popup.index, 1);
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
-        assert_eq!(app.ci_popup_index, 2);
+        assert_eq!(app.ci_popup.index, 2);
 
-        assert!(!app.ci_search.editing);
-        assert_eq!(app.ci_search.query(), "test");
+        assert!(!app.ci_popup.search.editing);
+        assert_eq!(app.ci_popup.search.query(), "test");
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(app.ci_popup_open);
-        assert!(app.ci_search.query().is_empty());
+        assert!(app.ci_popup.open);
+        assert!(app.ci_popup.search.query().is_empty());
         assert_eq!(app.visible_ci_check_indices(), vec![0, 1, 2]);
     }
 
@@ -2080,7 +2087,7 @@ mod tests {
             output_summary: String::new(),
         });
         app.pull_requests.push(pr);
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
@@ -2088,7 +2095,7 @@ mod tests {
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
 
         assert!(app.pending_action.is_none());
-        assert!(app.ci_popup_open);
+        assert!(app.ci_popup.open);
     }
 
     #[test]
@@ -2169,13 +2176,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            app.pull_requests[0].check_runs[app.ci_popup_index].name,
+            app.pull_requests[0].check_runs[app.ci_popup.index].name,
             "action"
         );
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
         assert_eq!(
-            app.pull_requests[0].check_runs[app.ci_popup_index].name,
+            app.pull_requests[0].check_runs[app.ci_popup.index].name,
             "failed"
         );
     }
@@ -2209,7 +2216,7 @@ mod tests {
             details_url.into(),
             CiLogState::Loaded(std::sync::Arc::new(body.into())),
         );
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         // Skip first-issue autoscroll so cursor/scroll stay at the top for this test.
         let _ = app.take_ci_log_autoscroll_pending(details_url);
         render_ci_popup(&app);
@@ -2269,11 +2276,11 @@ mod tests {
             details_url.into(),
             CiLogState::Loaded(std::sync::Arc::new(body.into())),
         );
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         let _ = app.take_ci_log_autoscroll_pending(details_url);
         render_ci_popup(&app);
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
-        assert_eq!(app.discussion_pane_focus, DiscussionPaneFocus::Detail);
+        assert_eq!(app.comment_list.pane_focus, DiscussionPaneFocus::Detail);
 
         // lowercase o opens the external CI URL (same convention as review `o`),
         // so it must not steal the expand-all fold shortcut.
@@ -2323,19 +2330,19 @@ mod tests {
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
 
-        assert_eq!(app.ci_log_fetch_queue.borrow().len(), 1);
+        assert_eq!(app.ci_popup.log_fetch_queue.borrow().len(), 1);
         assert!(matches!(
             app.ci_log_state("https://github.com/acme/rocket/actions/runs/123/job/456"),
             Some(CiLogState::Loading)
         ));
 
-        app.ci_log_fetch_queue.borrow_mut().clear();
+        app.ci_popup.log_fetch_queue.borrow_mut().clear();
         app.cache_ci_log(
             "https://github.com/acme/rocket/actions/runs/123/job/456".into(),
             CiLogState::Failed("temporary failure".into()),
         );
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
-        assert_eq!(app.ci_log_fetch_queue.borrow().len(), 1);
+        assert_eq!(app.ci_popup.log_fetch_queue.borrow().len(), 1);
     }
 
     #[test]
@@ -2357,7 +2364,7 @@ mod tests {
 
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
 
-        assert!(app.ci_log_fetch_queue.borrow().is_empty());
+        assert!(app.ci_popup.log_fetch_queue.borrow().is_empty());
         assert_eq!(
             app.flash_message.as_ref().map(|message| message.0.as_str()),
             Some("Logs unsupported for this CI")
@@ -2367,7 +2374,7 @@ mod tests {
     #[test]
     fn comment_list_skips_minimized_pr_comments_and_keeps_toggle_when_all_hidden() {
         let mut app = App::new_test(test_local_repo());
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         app.pr_comments = std::sync::Arc::new(vec![
             PrComment {
                 is_minimized: true,
@@ -2419,7 +2426,7 @@ mod tests {
 
         app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
         assert!(!app.hide_resolved_comments);
-        assert!(app.comment_list_open);
+        assert!(app.comment_list.open);
         assert_eq!(app.comment_list_items().len(), 1);
     }
 
@@ -2458,7 +2465,7 @@ mod tests {
         let mut app = App::new_test(test_local_repo());
         app.screen = Screen::Review(0);
         app.pull_requests = vec![test_pr("")];
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         app.pr_comments = std::sync::Arc::new(vec![test_pr_comment(
             Some(1),
             "alice",
@@ -2486,7 +2493,7 @@ mod tests {
         let mut app = App::new_test(test_local_repo());
         app.screen = Screen::Review(0);
         app.pull_requests = vec![test_pr("")];
-        app.comment_list_open = true;
+        app.comment_list.open = true;
         app.diff_comments = std::sync::Arc::new(std::collections::HashMap::from([(
             "src/lib.rs".into(),
             vec![crate::types::CommentThread {

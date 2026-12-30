@@ -99,7 +99,7 @@ impl App {
     /// which must already be raw) and before the crossterm event reader takes
     /// over stdin.
     pub(super) fn init_image_picker(&mut self, query_allowed: bool) {
-        if self.image_picker.is_some() {
+        if self.images.picker.is_some() {
             return;
         }
         let picker = if query_allowed {
@@ -107,17 +107,18 @@ impl App {
         } else {
             None
         };
-        self.image_picker = Some(picker);
+        self.images.picker = Some(picker);
     }
 
     #[cfg(test)]
     pub(crate) fn set_image_picker(&mut self, picker: Picker) {
-        self.image_picker = Some(Some(picker));
+        self.images.picker = Some(Some(picker));
     }
 
     /// Fetches already spent on `url`.
     pub(crate) fn image_fetch_attempts(&self, url: &str) -> u8 {
-        self.image_fetch_attempts
+        self.images
+            .fetch_attempts
             .borrow()
             .get(url)
             .copied()
@@ -129,12 +130,13 @@ impl App {
         // `None` = not queried yet (still allow queueing; picker init happens in `run`).
         // `Some(None)` = queried and unsupported, so record the failure once and
         // let the renderer show the alt text instead of re-asking every draw.
-        if matches!(&self.image_picker, Some(None)) {
-            self.image_fetch_attempts
+        if matches!(&self.images.picker, Some(None)) {
+            self.images
+                .fetch_attempts
                 .borrow_mut()
                 .insert(key.clone(), MAX_IMAGE_FETCH_ATTEMPTS);
-            let protected = self.images_protected.borrow();
-            let mut cache = self.image_cache.borrow_mut();
+            let protected = self.images.protected.borrow();
+            let mut cache = self.images.cache.borrow_mut();
             if !cache.contains_key(&key) {
                 cache.insert_protecting(
                     key,
@@ -147,7 +149,7 @@ impl App {
             return;
         }
 
-        if self.images_in_flight.borrow().contains(&key) {
+        if self.images.in_flight.borrow().contains(&key) {
             return;
         }
 
@@ -160,8 +162,8 @@ impl App {
             return;
         }
 
-        let protected = self.images_protected.borrow();
-        let mut cache = self.image_cache.borrow_mut();
+        let protected = self.images.protected.borrow();
+        let mut cache = self.images.cache.borrow_mut();
         match cache.peek(&key) {
             // Evicted while it was failing: the attempt count is what stops it.
             None => {}
@@ -171,18 +173,21 @@ impl App {
         cache.insert_protecting(key.clone(), ImageState::Loading { attempts }, &protected);
         drop(cache);
         drop(protected);
-        self.images_in_flight.borrow_mut().insert(key.clone());
+        self.images.in_flight.borrow_mut().insert(key.clone());
         let repo_context = self.current_pr_key().map(|(owner, repo, _)| (owner, repo));
-        self.image_fetch_queue.borrow_mut().push(ImageFetchRequest {
-            url: key,
-            repo_context,
-        });
+        self.images
+            .fetch_queue
+            .borrow_mut()
+            .push(ImageFetchRequest {
+                url: key,
+                repo_context,
+            });
     }
 
     /// Queue a fetch unless the image is offscreen and the cache is already at
     /// budget, preventing offscreen images from thrashing visible ones.
     pub fn request_image_fetch_for_viewport(&self, url: &str, near_viewport: bool) {
-        if !near_viewport && self.image_cache.borrow().is_at_budget() {
+        if !near_viewport && self.images.cache.borrow().is_at_budget() {
             return;
         }
         self.request_image_fetch(url);
@@ -192,7 +197,7 @@ impl App {
         if max_count == 0 {
             return Vec::new();
         }
-        let mut queue = self.image_fetch_queue.borrow_mut();
+        let mut queue = self.images.fetch_queue.borrow_mut();
         if queue.is_empty() {
             return Vec::new();
         }
@@ -204,26 +209,26 @@ impl App {
 
     /// Whether this frame has already drawn the image somewhere.
     pub(crate) fn image_already_rendered(&self, url: &str) -> bool {
-        self.images_rendered.borrow().contains(url)
+        self.images.rendered.borrow().contains(url)
     }
 
     /// Pin an image laid out in the current frame so later inserts in the same
     /// frame cannot evict it before overlay rendering runs.
     pub(crate) fn protect_image_for_frame(&self, url: &str) {
-        self.images_protected.borrow_mut().insert(url.to_string());
+        self.images.protected.borrow_mut().insert(url.to_string());
     }
 
     /// Record that this frame drew the image, so it keeps its transmitted state
     /// and stays protected from eviction.
     pub(crate) fn mark_image_rendered(&self, url: &str) {
         let key = url.to_string();
-        self.images_protected.borrow_mut().insert(key.clone());
-        self.images_rendered.borrow_mut().insert(key);
+        self.images.protected.borrow_mut().insert(key.clone());
+        self.images.rendered.borrow_mut().insert(key);
     }
 
     pub(super) fn begin_image_frame(&self) {
-        let mut rendered = self.images_rendered.borrow_mut();
-        let mut protected = self.images_protected.borrow_mut();
+        let mut rendered = self.images.rendered.borrow_mut();
+        let mut protected = self.images.protected.borrow_mut();
         protected.clear();
         protected.extend(rendered.drain());
     }
@@ -232,8 +237,8 @@ impl App {
     /// terminal drops an image once its placeholders are gone, so the next
     /// render has to transmit the pixels again.
     pub(super) fn release_offscreen_image_protocols(&self) {
-        let rendered = self.images_rendered.borrow();
-        let mut cache = self.image_cache.borrow_mut();
+        let rendered = self.images.rendered.borrow();
+        let mut cache = self.images.cache.borrow_mut();
         for (url, state) in cache.iter_mut() {
             if let ImageState::Loaded(loaded) = state
                 && !rendered.contains(url)
@@ -243,7 +248,7 @@ impl App {
         }
         cache.evict_unprotected(&rendered);
         drop(cache);
-        let mut protected = self.images_protected.borrow_mut();
+        let mut protected = self.images.protected.borrow_mut();
         protected.clear();
         protected.extend(rendered.iter().cloned());
     }
@@ -251,7 +256,7 @@ impl App {
     /// Force every cached image to be transmitted again — after a screen clear
     /// or a resize the terminal has thrown the pixels away.
     pub(crate) fn release_all_image_protocols(&self) {
-        let mut cache = self.image_cache.borrow_mut();
+        let mut cache = self.images.cache.borrow_mut();
         for (_, state) in cache.iter_mut() {
             if let ImageState::Loaded(loaded) = state {
                 loaded.release_all();
@@ -278,7 +283,7 @@ impl App {
     }
 
     pub(super) fn request_ci_log_fetch(&self, request: CiLogRequest) {
-        let mut cache = self.ci_log_cache.borrow_mut();
+        let mut cache = self.ci_popup.log_cache.borrow_mut();
         if matches!(
             cache.get(&request.key),
             Some(CiLogState::Loading | CiLogState::Loaded(_))
@@ -287,57 +292,84 @@ impl App {
         }
         if let Some(evicted) = cache.insert(request.key.clone(), CiLogState::Loading) {
             drop(cache);
-            self.ci_log_fold.borrow_mut().remove(&evicted);
-            self.ci_log_document_cache.borrow_mut().remove(&evicted);
-            self.ci_log_autoscroll_pending.borrow_mut().remove(&evicted);
+            self.ci_popup.log_fold.borrow_mut().remove(&evicted);
+            self.ci_popup
+                .log_document_cache
+                .borrow_mut()
+                .remove(&evicted);
+            self.ci_popup
+                .log_autoscroll_pending
+                .borrow_mut()
+                .remove(&evicted);
             self.invalidate_ci_log_render_cache_for(&evicted);
         } else {
             drop(cache);
         }
-        self.ci_detail_max_scroll_index.set(usize::MAX);
+        self.ci_popup.detail_max_scroll_index.set(usize::MAX);
         self.invalidate_ci_log_render_cache_for(&request.key);
-        self.ci_log_fetch_queue.borrow_mut().push(request);
+        self.ci_popup.log_fetch_queue.borrow_mut().push(request);
     }
 
     pub(super) fn drain_ci_log_fetch_queue(&mut self) -> Vec<CiLogRequest> {
-        std::mem::take(&mut *self.ci_log_fetch_queue.borrow_mut())
+        std::mem::take(&mut *self.ci_popup.log_fetch_queue.borrow_mut())
     }
 
     pub fn ci_log_state(&self, details_url: &str) -> Option<CiLogState> {
-        self.ci_log_cache
+        self.ci_popup
+            .log_cache
             .borrow_mut()
             .get(&details_url.to_string())
             .cloned()
     }
 
     pub(crate) fn cache_ci_log(&self, key: String, state: CiLogState) {
-        self.ci_log_fold.borrow_mut().remove(&key);
-        self.ci_log_document_cache.borrow_mut().remove(&key);
+        self.ci_popup.log_fold.borrow_mut().remove(&key);
+        self.ci_popup.log_document_cache.borrow_mut().remove(&key);
         self.invalidate_ci_log_render_cache_for(&key);
         let mark_autoscroll = matches!(state, CiLogState::Loaded(_));
-        if let Some(evicted) = self.ci_log_cache.borrow_mut().insert(key.clone(), state) {
-            self.ci_log_fold.borrow_mut().remove(&evicted);
-            self.ci_log_document_cache.borrow_mut().remove(&evicted);
-            self.ci_log_autoscroll_pending.borrow_mut().remove(&evicted);
+        if let Some(evicted) = self
+            .ci_popup
+            .log_cache
+            .borrow_mut()
+            .insert(key.clone(), state)
+        {
+            self.ci_popup.log_fold.borrow_mut().remove(&evicted);
+            self.ci_popup
+                .log_document_cache
+                .borrow_mut()
+                .remove(&evicted);
+            self.ci_popup
+                .log_autoscroll_pending
+                .borrow_mut()
+                .remove(&evicted);
             self.invalidate_ci_log_render_cache_for(&evicted);
         }
         if mark_autoscroll {
-            self.ci_log_autoscroll_pending.borrow_mut().insert(key);
+            self.ci_popup
+                .log_autoscroll_pending
+                .borrow_mut()
+                .insert(key);
         } else {
-            self.ci_log_autoscroll_pending.borrow_mut().remove(&key);
+            self.ci_popup
+                .log_autoscroll_pending
+                .borrow_mut()
+                .remove(&key);
         }
-        self.ci_detail_max_scroll_index.set(usize::MAX);
+        self.ci_popup.detail_max_scroll_index.set(usize::MAX);
     }
 
     /// Forgets a log whose check has run again, so opening it refetches.
     pub(super) fn evict_ci_log(&self, key: &str) {
         let key = key.to_string();
-        if self.ci_log_cache.borrow_mut().remove(&key).is_none() {
+        if self.ci_popup.log_cache.borrow_mut().remove(&key).is_none() {
             return;
         }
-        self.ci_log_fold.borrow_mut().remove(&key);
-        self.ci_log_document_cache.borrow_mut().remove(&key);
-        self.ci_log_autoscroll_pending.borrow_mut().remove(&key);
+        self.ci_popup.log_fold.borrow_mut().remove(&key);
+        self.ci_popup.log_document_cache.borrow_mut().remove(&key);
+        self.ci_popup
+            .log_autoscroll_pending
+            .borrow_mut()
+            .remove(&key);
         self.invalidate_ci_log_render_cache_for(&key);
     }
 
@@ -347,7 +379,8 @@ impl App {
         body: &str,
     ) -> Arc<crate::ui::review_view::ci_log::CiLogDocument> {
         if let Some(doc) = self
-            .ci_log_document_cache
+            .ci_popup
+            .log_document_cache
             .borrow_mut()
             .get(&details_url.to_string())
             .cloned()
@@ -356,7 +389,8 @@ impl App {
         }
         let doc = Arc::new(crate::ui::review_view::ci_log::parse_ci_log_document(body));
         let _ = self
-            .ci_log_document_cache
+            .ci_popup
+            .log_document_cache
             .borrow_mut()
             .insert(details_url.to_string(), Arc::clone(&doc));
         doc
@@ -371,7 +405,8 @@ impl App {
         fold: &crate::ui::review_view::ci_log::CiLogFoldState,
     ) -> std::cell::Ref<'_, crate::ui::review_view::ci_log::CiLogRender> {
         let hit = self
-            .ci_log_render_cache
+            .ci_popup
+            .log_render_cache
             .borrow()
             .as_ref()
             .is_some_and(|cache| {
@@ -384,7 +419,7 @@ impl App {
             let render = crate::ui::review_view::ci_log::render_ci_log_document_owned(
                 &doc, width, prefix, fold, None,
             );
-            *self.ci_log_render_cache.borrow_mut() =
+            *self.ci_popup.log_render_cache.borrow_mut() =
                 Some(crate::ui::review_view::ci_log::CiLogRenderCache {
                     details_url: details_url.to_string(),
                     width,
@@ -392,7 +427,7 @@ impl App {
                     render,
                 });
         }
-        std::cell::Ref::map(self.ci_log_render_cache.borrow(), |cache| {
+        std::cell::Ref::map(self.ci_popup.log_render_cache.borrow(), |cache| {
             &cache
                 .as_ref()
                 .expect("ci log render cache populated")
@@ -401,7 +436,7 @@ impl App {
     }
 
     fn invalidate_ci_log_render_cache_for(&self, details_url: &str) {
-        let mut cache = self.ci_log_render_cache.borrow_mut();
+        let mut cache = self.ci_popup.log_render_cache.borrow_mut();
         if cache
             .as_ref()
             .is_some_and(|entry| entry.details_url == details_url)
@@ -411,52 +446,56 @@ impl App {
     }
 
     pub(crate) fn clear_ci_log_render_meta(&self) {
-        self.ci_log_line_meta.set(Vec::new());
-        self.ci_log_smart_expanded
+        self.ci_popup.log_line_meta.set(Vec::new());
+        self.ci_popup
+            .log_smart_expanded
             .set(std::collections::HashSet::new());
-        self.ci_log_all_group_ids
+        self.ci_popup
+            .log_all_group_ids
             .set(std::collections::HashSet::new());
     }
 
     pub(crate) fn ci_log_line_meta(&self) -> Vec<crate::ui::review_view::ci_log::CiLogLineMeta> {
-        let meta = self.ci_log_line_meta.take();
+        let meta = self.ci_popup.log_line_meta.take();
         let clone = meta.clone();
-        self.ci_log_line_meta.set(meta);
+        self.ci_popup.log_line_meta.set(meta);
         clone
     }
 
     pub(crate) fn take_ci_log_autoscroll_pending(&self, details_url: &str) -> bool {
-        self.ci_log_autoscroll_pending
+        self.ci_popup
+            .log_autoscroll_pending
             .borrow_mut()
             .remove(details_url)
     }
 
     pub(crate) fn request_ci_detail_scroll(&self, scroll: usize) {
-        self.ci_detail_end_offset.set(None);
-        self.ci_detail_pending_scroll.set(Some(scroll));
+        self.ci_popup.detail_end_offset.set(None);
+        self.ci_popup.detail_pending_scroll.set(Some(scroll));
     }
 
     pub(crate) fn ci_detail_cursor(&self) -> usize {
-        self.ci_detail_cursor.get()
+        self.ci_popup.detail_cursor.get()
     }
 
     pub(crate) fn set_ci_detail_cursor(&self, cursor: usize) {
-        self.ci_detail_cursor.set(cursor);
+        self.ci_popup.detail_cursor.set(cursor);
     }
 
     pub(crate) fn request_ci_detail_focus_group(&self, group_id: u32) {
-        self.ci_detail_pending_focus_group.set(Some(group_id));
+        self.ci_popup.detail_pending_focus_group.set(Some(group_id));
     }
 
     pub(crate) fn take_ci_detail_pending_focus_group(&self) -> Option<u32> {
-        self.ci_detail_pending_focus_group.take()
+        self.ci_popup.detail_pending_focus_group.take()
     }
 
     pub(crate) fn ci_log_fold_state(
         &self,
         details_url: &str,
     ) -> crate::ui::review_view::ci_log::CiLogFoldState {
-        self.ci_log_fold
+        self.ci_popup
+            .log_fold
             .borrow()
             .get(details_url)
             .cloned()
@@ -468,11 +507,12 @@ impl App {
         details_url: &str,
         state: crate::ui::review_view::ci_log::CiLogFoldState,
     ) {
-        self.ci_log_fold
+        self.ci_popup
+            .log_fold
             .borrow_mut()
             .insert(details_url.to_string(), state);
         self.invalidate_ci_log_render_cache_for(details_url);
-        self.ci_detail_max_scroll_index.set(usize::MAX);
+        self.ci_popup.detail_max_scroll_index.set(usize::MAX);
     }
 
     pub(crate) fn set_ci_log_render_meta(
@@ -481,9 +521,9 @@ impl App {
         smart_expanded: std::collections::HashSet<u32>,
         all_group_ids: std::collections::HashSet<u32>,
     ) {
-        self.ci_log_line_meta.set(meta);
-        self.ci_log_smart_expanded.set(smart_expanded);
-        self.ci_log_all_group_ids.set(all_group_ids);
+        self.ci_popup.log_line_meta.set(meta);
+        self.ci_popup.log_smart_expanded.set(smart_expanded);
+        self.ci_popup.log_all_group_ids.set(all_group_ids);
     }
 
     fn is_actionable_pr_comment(comment: &PrComment) -> bool {
@@ -524,14 +564,14 @@ impl App {
     fn comment_list_items_filtered(&self, include_hidden: bool) -> Vec<CommentListItem<'_>> {
         let mut items: Vec<CommentListItem<'_>> = Vec::new();
         let include_inline = matches!(
-            self.comment_list_filter,
+            self.comment_list.filter,
             CommentListFilter::All | CommentListFilter::Inline
         );
         let include_pr = matches!(
-            self.comment_list_filter,
+            self.comment_list.filter,
             CommentListFilter::All | CommentListFilter::Pr | CommentListFilter::Reviews
         );
-        let reviews_only = self.comment_list_filter == CommentListFilter::Reviews;
+        let reviews_only = self.comment_list.filter == CommentListFilter::Reviews;
 
         if include_inline {
             for file_threads in self.diff_comments.values() {
@@ -569,8 +609,8 @@ impl App {
             }
         }
 
-        let sort_key = self.comment_list_sort_key;
-        let desc = self.comment_list_sort_dir == SortDir::Desc;
+        let sort_key = self.comment_list.sort_key;
+        let desc = self.comment_list.sort_dir == SortDir::Desc;
         items.sort_by(|a, b| match sort_key {
             CommentSortKey::Created => {
                 let primary = a
@@ -917,7 +957,8 @@ mod tests {
             .len();
         assert_eq!(first_len, second_len);
         assert!(
-            app.ci_log_render_cache
+            app.ci_popup
+                .log_render_cache
                 .borrow()
                 .as_ref()
                 .is_some_and(|cache| cache.details_url == url && cache.width == 80)
@@ -927,7 +968,8 @@ mod tests {
             app.get_or_render_ci_log(url, body, 40, &prefix, &fold)
                 .lines
                 .len(),
-            app.ci_log_render_cache
+            app.ci_popup
+                .log_render_cache
                 .borrow()
                 .as_ref()
                 .unwrap()
@@ -935,13 +977,21 @@ mod tests {
                 .lines
                 .len()
         );
-        assert_eq!(app.ci_log_render_cache.borrow().as_ref().unwrap().width, 40);
+        assert_eq!(
+            app.ci_popup
+                .log_render_cache
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .width,
+            40
+        );
 
         app.set_ci_log_fold_state(
             url,
             crate::ui::review_view::ci_log::CiLogFoldState::Manual(std::collections::HashSet::new()),
         );
-        assert!(app.ci_log_render_cache.borrow().is_none());
+        assert!(app.ci_popup.log_render_cache.borrow().is_none());
     }
 
     fn test_app() -> App {
@@ -958,44 +1008,47 @@ mod tests {
     #[test]
     fn an_in_flight_url_is_not_fetched_twice_even_if_its_entry_is_evicted() {
         let mut app = test_app();
-        app.image_picker = Some(Some(Picker::from_fontsize((8, 16))));
-        app.image_cache
+        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
+        app.images
+            .cache
             .borrow_mut()
             .set_limits_for_test(IMAGE_CACHE_MAX_BYTES, 16);
         let url = "https://example.com/a.png";
 
         app.request_image_fetch(url);
-        assert_eq!(app.image_fetch_queue.borrow().len(), 1);
-        app.image_fetch_queue.borrow_mut().clear();
+        assert_eq!(app.images.fetch_queue.borrow().len(), 1);
+        app.images.fetch_queue.borrow_mut().clear();
 
         // Enough other images to push the Loading entry out of the LRU.
         for i in 0..32 {
-            app.image_cache
+            app.images
+                .cache
                 .borrow_mut()
                 .insert(format!("https://example.com/{i}.png"), ImageState::Video);
         }
-        assert!(!app.image_cache.borrow().contains_key(url));
+        assert!(!app.images.cache.borrow().contains_key(url));
 
         app.request_image_fetch(url);
-        assert!(app.image_fetch_queue.borrow().is_empty());
+        assert!(app.images.fetch_queue.borrow().is_empty());
     }
 
     #[test]
     fn a_failed_image_waits_for_its_retry_tick() {
         let mut app = test_app();
-        app.image_picker = Some(Some(Picker::from_fontsize((8, 16))));
+        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
         let url = "https://example.com/a.png";
-        app.image_cache
+        app.images
+            .cache
             .borrow_mut()
             .insert(url.to_string(), ImageState::Failed { retry_after: 10 });
 
         app.tick_count = 9;
         app.request_image_fetch(url);
-        assert!(app.image_fetch_queue.borrow().is_empty());
+        assert!(app.images.fetch_queue.borrow().is_empty());
 
         app.tick_count = 10;
         app.request_image_fetch(url);
-        assert_eq!(app.image_fetch_queue.borrow().len(), 1);
+        assert_eq!(app.images.fetch_queue.borrow().len(), 1);
     }
 
     #[test]
@@ -1013,7 +1066,8 @@ mod tests {
             let sent = loaded.kitty_placement((8, 16), area, false).is_some();
             loaded.mark_kitty_drawn(sent, (0, 0, 8, 0), true);
             let _ = loaded.protocol_mut(&picker);
-            app.image_cache
+            app.images
+                .cache
                 .borrow_mut()
                 .insert(url.clone(), ImageState::Loaded(Box::new(loaded)));
         }
@@ -1022,7 +1076,7 @@ mod tests {
         app.mark_image_rendered(&drawn);
         app.release_offscreen_image_protocols();
 
-        let mut cache = app.image_cache.borrow_mut();
+        let mut cache = app.images.cache.borrow_mut();
         assert_ne!(loaded_send_state(&mut cache, &drawn), Some((2, 0)));
         assert_eq!(loaded_send_state(&mut cache, &hidden), Some((2, 0)));
         // Leaving the viewport costs the other protocols nothing.
@@ -1030,7 +1084,7 @@ mod tests {
 
         drop(cache);
         app.release_all_image_protocols();
-        let mut cache = app.image_cache.borrow_mut();
+        let mut cache = app.images.cache.borrow_mut();
         assert_eq!(loaded_send_state(&mut cache, &drawn), Some((2, 0)));
         assert!(!loaded_has_protocol(&mut cache, &drawn));
     }
@@ -1057,12 +1111,13 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
-        assert!(app.image_picker.is_none());
+        assert!(app.images.picker.is_none());
 
         app.request_image_fetch("https://example.com/a.png");
 
         assert_eq!(
-            app.image_fetch_queue
+            app.images
+                .fetch_queue
                 .borrow()
                 .iter()
                 .map(|request| request.url.as_str())
@@ -1078,15 +1133,16 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
-        app.image_picker = Some(None);
+        app.images.picker = Some(None);
 
         app.request_image_fetch("https://example.com/a.png");
 
-        assert!(app.image_fetch_queue.borrow().is_empty());
+        assert!(app.images.fetch_queue.borrow().is_empty());
         // Recorded as failed so the renderer shows alt text instead of the
         // "not requested yet" state on every draw.
         assert!(matches!(
-            app.image_cache
+            app.images
+                .cache
                 .borrow_mut()
                 .get("https://example.com/a.png"),
             Some(ImageState::Failed { .. })
@@ -1096,9 +1152,9 @@ mod tests {
     #[test]
     fn loading_entries_do_not_evict_loaded_images() {
         let mut app = test_app();
-        app.image_picker = Some(Some(Picker::from_fontsize((8, 16))));
+        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
         let loaded_url = "https://example.com/loaded.png";
-        app.image_cache.borrow_mut().insert(
+        app.images.cache.borrow_mut().insert(
             loaded_url.to_string(),
             ImageState::Loaded(Box::new(LoadedImage::new(image::DynamicImage::new_rgba8(
                 80, 20,
@@ -1110,7 +1166,7 @@ mod tests {
         }
 
         assert!(matches!(
-            app.image_cache.borrow().peek(loaded_url),
+            app.images.cache.borrow().peek(loaded_url),
             Some(ImageState::Loaded(_))
         ));
     }
@@ -1118,15 +1174,15 @@ mod tests {
     #[test]
     fn rendered_images_are_protected_from_byte_budget_eviction() {
         let mut app = test_app();
-        app.image_picker = Some(Some(Picker::from_fontsize((8, 16))));
+        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
         // Two 10x10 RGBA8 images = 800 bytes total; budget fits only one.
-        app.image_cache.borrow_mut().set_limits_for_test(500, 64);
+        app.images.cache.borrow_mut().set_limits_for_test(500, 64);
 
         let visible = "https://example.com/visible.png";
         let offscreen = "https://example.com/offscreen.png";
         let newcomer = "https://example.com/newcomer.png";
 
-        app.image_cache.borrow_mut().insert(
+        app.images.cache.borrow_mut().insert(
             visible.to_string(),
             ImageState::Loaded(Box::new(LoadedImage::new(image::DynamicImage::new_rgba8(
                 10, 10,
@@ -1136,15 +1192,15 @@ mod tests {
         app.mark_image_rendered(visible);
         app.release_offscreen_image_protocols();
 
-        let protected = app.images_protected.borrow().clone();
-        app.image_cache.borrow_mut().insert_protecting(
+        let protected = app.images.protected.borrow().clone();
+        app.images.cache.borrow_mut().insert_protecting(
             offscreen.to_string(),
             ImageState::Loaded(Box::new(LoadedImage::new(image::DynamicImage::new_rgba8(
                 10, 10,
             )))),
             &protected,
         );
-        app.image_cache.borrow_mut().insert_protecting(
+        app.images.cache.borrow_mut().insert_protecting(
             newcomer.to_string(),
             ImageState::Loaded(Box::new(LoadedImage::new(image::DynamicImage::new_rgba8(
                 10, 10,
@@ -1152,7 +1208,7 @@ mod tests {
             &protected,
         );
 
-        let cache = app.image_cache.borrow();
+        let cache = app.images.cache.borrow();
         assert!(matches!(cache.peek(visible), Some(ImageState::Loaded(_))));
         assert!(cache.peek(offscreen).is_none());
         assert!(matches!(cache.peek(newcomer), Some(ImageState::Loaded(_))));
@@ -1161,32 +1217,32 @@ mod tests {
     #[test]
     fn offscreen_fetch_is_skipped_when_image_cache_is_at_budget() {
         let mut app = test_app();
-        app.image_picker = Some(Some(Picker::from_fontsize((8, 16))));
-        app.image_cache.borrow_mut().set_limits_for_test(400, 64);
-        app.image_cache.borrow_mut().insert(
+        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
+        app.images.cache.borrow_mut().set_limits_for_test(400, 64);
+        app.images.cache.borrow_mut().insert(
             "https://example.com/full.png".to_string(),
             ImageState::Loaded(Box::new(LoadedImage::new(image::DynamicImage::new_rgba8(
                 10, 10,
             )))),
         );
-        assert!(app.image_cache.borrow().is_at_budget());
+        assert!(app.images.cache.borrow().is_at_budget());
 
         app.request_image_fetch_for_viewport("https://example.com/offscreen.png", false);
-        assert!(app.image_fetch_queue.borrow().is_empty());
+        assert!(app.images.fetch_queue.borrow().is_empty());
 
         app.request_image_fetch_for_viewport("https://example.com/visible.png", true);
-        assert_eq!(app.image_fetch_queue.borrow().len(), 1);
+        assert_eq!(app.images.fetch_queue.borrow().len(), 1);
     }
 
     #[test]
     fn drain_image_fetch_queue_respects_limit_and_deduplicates() {
         let mut app = test_app();
-        app.image_picker = Some(Some(Picker::from_fontsize((8, 16))));
+        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
         for i in 0..10 {
             app.request_image_fetch(&format!("https://example.com/{i}.png"));
         }
         // Push an explicit duplicate directly to verify in-batch dedup.
-        app.image_fetch_queue.borrow_mut().push(ImageFetchRequest {
+        app.images.fetch_queue.borrow_mut().push(ImageFetchRequest {
             url: "https://example.com/0.png".to_string(),
             repo_context: None,
         });

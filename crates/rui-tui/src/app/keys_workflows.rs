@@ -127,7 +127,7 @@ impl App {
                 let count = self.review.pending_comments.len();
                 if count > 0 {
                     self.review.remove_comment(self.review_summary_selected);
-                    self.comments_version += 1;
+                    self.versions.bump_comments();
                     let new_count = self.review.pending_comments.len();
                     if new_count == 0 {
                         self.review_summary_open = false;
@@ -145,14 +145,14 @@ impl App {
                     let body = c.body.trim_start().to_lowercase();
                     body.starts_with("[blocker]") || body.starts_with("[must]")
                 });
-                self.submit_event = if has_blocker {
+                self.submit_state.event = if has_blocker {
                     ReviewEvent::RequestChanges
                 } else {
                     ReviewEvent::Comment
                 };
                 self.review_summary_open = false;
-                self.submit_popup = true;
-                self.submit_focus = SubmitFocus::Body;
+                self.submit_state.open = true;
+                self.submit_state.focus = SubmitFocus::Body;
             }
             _ => {}
         }
@@ -287,7 +287,7 @@ impl App {
             ));
         }
         if count > 0 {
-            self.comments_version += 1;
+            self.versions.bump_comments();
         }
         self.review.cancel();
         self.clamp_diff_scroll();
@@ -365,7 +365,7 @@ impl App {
         };
         let display_lines = pending.display_lines();
         self.review.add_pending_comment(pending);
-        self.comments_version += 1;
+        self.versions.bump_comments();
         self.reset_comment_editing();
         self.diff_cursor += display_lines;
         self.clamp_diff_scroll();
@@ -395,11 +395,11 @@ impl App {
             Some(OverlayState::CommentEditing) => {
                 self.comment.insert_str(&normalized);
             }
-            Some(OverlayState::SubmitPopup) if self.submit_focus == SubmitFocus::Body => {
-                self.submit.insert_str(&normalized);
+            Some(OverlayState::SubmitPopup) if self.submit_state.focus == SubmitFocus::Body => {
+                self.submit_state.body.insert_str(&normalized);
             }
-            Some(OverlayState::MergePopup) if self.merge_focus == MergeFocus::Body => {
-                self.merge.insert_str(&normalized);
+            Some(OverlayState::MergePopup) if self.merge_state.focus == MergeFocus::Body => {
+                self.merge_state.body.insert_str(&normalized);
             }
             Some(OverlayState::UrlInput) => {
                 self.url_input.insert_str(&single_line);
@@ -421,24 +421,27 @@ impl App {
             }
             Some(OverlayState::LabelEditor) => self.paste_label_editor_search(&single_line),
             Some(OverlayState::Sections) => self.paste_section_input(&single_line),
-            Some(OverlayState::UrlSelector) if self.url_selector_searching => {
-                self.url_selector_search.push_str(&single_line);
-                self.url_selector_index = 0;
+            Some(OverlayState::UrlSelector) if self.code_nav.url_selector_searching => {
+                self.code_nav.url_selector_search.push_str(&single_line);
+                self.code_nav.url_selector_index = 0;
                 self.set_popup_list_scroll(0);
             }
-            Some(OverlayState::Help) if self.help_search_editing => {
-                self.help_query.push_str(&single_line);
-                self.help_scroll.set(0);
-                self.help_selected = 0;
-                self.help_follow_selection.set(true);
+            Some(OverlayState::Help) if self.help.search_editing => {
+                self.help.query.push_str(&single_line);
+                self.help.scroll.set(0);
+                self.help.selected = 0;
+                self.help.follow_selection.set(true);
             }
-            Some(OverlayState::CiPopup) if self.ci_search.editing => {
-                self.ci_search.text.insert_str(&single_line);
+            Some(OverlayState::CiPopup) if self.ci_popup.search.editing => {
+                self.ci_popup.search.text.insert_str(&single_line);
                 self.ensure_ci_selection_is_visible();
             }
-            Some(OverlayState::SymbolOutline) if self.symbol_outline_search.editing => {
-                self.symbol_outline_search.text.insert_str(&single_line);
-                self.symbol_outline_index = 0;
+            Some(OverlayState::SymbolOutline) if self.code_nav.symbol_outline_search.editing => {
+                self.code_nav
+                    .symbol_outline_search
+                    .text
+                    .insert_str(&single_line);
+                self.code_nav.symbol_outline_index = 0;
             }
             None if self.search.editing => {
                 self.search.completion = None;
@@ -472,7 +475,7 @@ impl App {
                 original.body = comment_body;
                 self.review.pending_comments.push(original);
             }
-            self.comments_version += 1;
+            self.versions.bump_comments();
             self.reset_comment_editing();
             return;
         }
@@ -522,23 +525,23 @@ mod tests {
             match target {
                 0 => app.comment_editing = true,
                 1 => {
-                    app.submit_popup = true;
-                    app.submit_focus = SubmitFocus::Body;
+                    app.submit_state.open = true;
+                    app.submit_state.focus = SubmitFocus::Body;
                 }
                 2 => {
-                    app.merge_popup = true;
-                    app.merge_focus = MergeFocus::Body;
+                    app.merge_state.open = true;
+                    app.merge_state.focus = MergeFocus::Body;
                 }
                 3 => app.url_input_popup = true,
                 4 => app.search.editing = true,
                 5 => app.diff_search.editing = true,
                 6 => {
-                    app.ci_popup_open = true;
-                    app.ci_search.editing = true;
+                    app.ci_popup.open = true;
+                    app.ci_popup.search.editing = true;
                 }
                 7 => {
-                    app.symbol_outline_open = true;
-                    app.symbol_outline_search.editing = true;
+                    app.code_nav.symbol_outline_open = true;
+                    app.code_nav.symbol_outline_search.editing = true;
                 }
                 8 => app.agent_instruction_popup = true,
                 9 => {
@@ -546,29 +549,29 @@ mod tests {
                     app.list_action_searching = true;
                 }
                 10 => {
-                    app.url_selector_open = true;
-                    app.url_selector_searching = true;
+                    app.code_nav.url_selector_open = true;
+                    app.code_nav.url_selector_searching = true;
                 }
                 11 => {
-                    app.help_open = true;
-                    app.help_search_editing = true;
+                    app.help.open = true;
+                    app.help.search_editing = true;
                 }
                 _ => unreachable!(),
             }
             app.handle_paste("日本語?Q\r\n続き\r末尾");
             let actual = match target {
                 0 => textarea_text(&app.comment),
-                1 => textarea_text(&app.submit),
-                2 => textarea_text(&app.merge),
+                1 => textarea_text(&app.submit_state.body),
+                2 => textarea_text(&app.merge_state.body),
                 3 => textarea_text(&app.url_input),
                 4 => textarea_text(&app.search.text),
                 5 => textarea_text(&app.diff_search.text),
-                6 => textarea_text(&app.ci_search.text),
-                7 => textarea_text(&app.symbol_outline_search.text),
+                6 => textarea_text(&app.ci_popup.search.text),
+                7 => textarea_text(&app.code_nav.symbol_outline_search.text),
                 8 => textarea_text(&app.agent_instruction),
                 9 => app.list_action_search.clone(),
-                10 => app.url_selector_search.clone(),
-                11 => app.help_query.clone(),
+                10 => app.code_nav.url_selector_search.clone(),
+                11 => app.help.query.clone(),
                 _ => unreachable!(),
             };
             let expected = if matches!(target, 0 | 1 | 2 | 8) {
@@ -586,13 +589,13 @@ mod tests {
     fn paste_does_not_modify_input_behind_an_overlay() {
         let mut app = App::new_test(test_local_repo());
         app.comment_editing = true;
-        app.help_open = true;
+        app.help.open = true;
         app.handle_paste("hidden");
         assert!(textarea_is_empty(&app.comment));
-        assert!(app.help_query.is_empty());
-        app.help_search_editing = true;
+        assert!(app.help.query.is_empty());
+        app.help.search_editing = true;
         app.handle_paste("visible");
-        assert_eq!(app.help_query, "visible");
+        assert_eq!(app.help.query, "visible");
         assert!(textarea_is_empty(&app.comment));
     }
 

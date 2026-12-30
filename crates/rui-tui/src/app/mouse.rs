@@ -52,11 +52,11 @@ impl App {
         if self.active_overlay() == Some(OverlayState::UrlSelector) {
             let item_index = self.screen_links.borrow().url_selector_item_at(column, row);
             if let Some(item) = item_index
-                .and_then(|idx| self.url_selector_urls.get(idx))
+                .and_then(|idx| self.code_nav.url_selector_urls.get(idx))
                 .cloned()
             {
                 self.open_url_selector_item(&item);
-                self.url_selector_open = false;
+                self.code_nav.url_selector_open = false;
                 return true;
             }
         }
@@ -91,8 +91,8 @@ impl App {
             };
         }
 
-        if self.help_open
-            || self.task_log_open
+        if self.help.open
+            || self.task_log.open
             || self.agent_messages_open
             || self.error_message().is_some()
             || self.blocking_operation().is_some()
@@ -218,7 +218,7 @@ impl App {
                     self.collapsed_dirs.insert(dir.clone());
                     self.focused_dir = Some(dir);
                 }
-                self.collapsed_version += 1;
+                self.versions.bump_collapsed();
                 true
             }
             ClickTarget::FileListFile(index) => {
@@ -308,7 +308,7 @@ impl App {
             return true;
         }
 
-        if self.task_log_open {
+        if self.task_log.open {
             let delta = match mouse.kind {
                 MouseEventKind::ScrollUp => -3,
                 MouseEventKind::ScrollDown => 3,
@@ -318,7 +318,7 @@ impl App {
             return true;
         }
 
-        if self.help_open {
+        if self.help.open {
             let delta = match mouse.kind {
                 MouseEventKind::ScrollUp => -3,
                 MouseEventKind::ScrollDown => 3,
@@ -430,7 +430,7 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
-        app.help_open = true;
+        app.help.open = true;
         app.set_help_viewport(10);
         app.set_help_max_scroll(20);
 
@@ -581,7 +581,7 @@ mod tests {
             ),
             ("CI job".to_string(), long_url.to_string()),
         ]);
-        assert!(app.url_selector_open);
+        assert!(app.code_nav.url_selector_open);
 
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 20)).unwrap();
@@ -597,7 +597,7 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         }));
         assert_eq!(app.last_opened_url().as_deref(), Some(long_url));
-        assert!(!app.url_selector_open);
+        assert!(!app.code_nav.url_selector_open);
     }
 
     #[test]

@@ -180,9 +180,9 @@ mod tests {
                         "src".into(),
                         threads,
                     )]));
-                    app.comment_list_open = true;
+                    app.comment_list.open = true;
                 },
-                |app| app.comment_list_index,
+                |app| app.comment_list.index,
             ),
             O::CiPopup => (
                 |app| {
@@ -199,9 +199,9 @@ mod tests {
                             output_summary: String::new(),
                         })
                         .collect();
-                    app.ci_popup_open = true;
+                    app.ci_popup.open = true;
                 },
-                |app| app.ci_popup_index,
+                |app| app.ci_popup.index,
             ),
             O::ReactionSelector => (
                 |app| {
@@ -213,7 +213,7 @@ mod tests {
             O::UrlSelector => (
                 |app| {
                     *app = review_app();
-                    app.url_selector_urls = (0..ROWS)
+                    app.code_nav.url_selector_urls = (0..ROWS)
                         .map(|index| UrlSelectorItem {
                             label: format!("link {index}"),
                             display_value: format!("https://example.com/{index}"),
@@ -222,14 +222,14 @@ mod tests {
                             )),
                         })
                         .collect();
-                    app.url_selector_open = true;
+                    app.code_nav.url_selector_open = true;
                 },
-                |app| app.url_selector_index,
+                |app| app.code_nav.url_selector_index,
             ),
             O::DefinitionSelector => (
                 |app| {
                     *app = review_app();
-                    app.definition_selector_items = (0..ROWS)
+                    app.code_nav.definition_selector_items = (0..ROWS)
                         .map(|index| DefinitionCandidate {
                             symbol: "helper".into(),
                             kind: "fn",
@@ -241,14 +241,14 @@ mod tests {
                             }),
                         })
                         .collect();
-                    app.definition_selector_open = true;
+                    app.code_nav.definition_selector_open = true;
                 },
-                |app| app.definition_selector_index,
+                |app| app.code_nav.definition_selector_index,
             ),
             O::ReferenceSelector => (
                 |app| {
                     *app = review_app();
-                    app.reference_selector_items = (0..ROWS)
+                    app.code_nav.reference_selector_items = (0..ROWS)
                         .map(|index| ReferenceCandidate {
                             symbol: "helper".into(),
                             path: format!("{index}.rs"),
@@ -259,14 +259,14 @@ mod tests {
                             },
                         })
                         .collect();
-                    app.reference_selector_open = true;
+                    app.code_nav.reference_selector_open = true;
                 },
-                |app| app.reference_selector_index,
+                |app| app.code_nav.reference_selector_index,
             ),
             O::SymbolOutline => (
                 |app| {
                     *app = review_app();
-                    app.symbol_outline_items = (0..ROWS)
+                    app.code_nav.symbol_outline_items = (0..ROWS)
                         .map(|index| rui_core::definition::SymbolOutline {
                             file_index: 0,
                             diff_idx: index,
@@ -277,19 +277,19 @@ mod tests {
                             fan_in: 0,
                         })
                         .collect();
-                    app.symbol_outline_open = true;
+                    app.code_nav.symbol_outline_open = true;
                 },
-                |app| app.symbol_outline_index,
+                |app| app.code_nav.symbol_outline_index,
             ),
             O::GlobalSearch => (
                 |app| {
                     *app = review_app();
-                    app.global_search_results = (0..ROWS)
+                    app.code_nav.global_search_results = (0..ROWS)
                         .map(|index| (0, index, format!("match {index}")))
                         .collect();
-                    app.global_search_open = true;
+                    app.code_nav.global_search_open = true;
                 },
-                |app| app.global_search_index,
+                |app| app.code_nav.global_search_index,
             ),
             O::ReviewSummary => (
                 |app| {

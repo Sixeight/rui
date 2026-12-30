@@ -27,9 +27,9 @@ impl App {
             self.set_flash_message("No reference in this diff".to_string());
             return;
         }
-        self.reference_selector_items = candidates;
-        self.reference_selector_index = 0;
-        self.reference_selector_open = true;
+        self.code_nav.reference_selector_items = candidates;
+        self.code_nav.reference_selector_index = 0;
+        self.code_nav.reference_selector_open = true;
     }
 
     /// `gr` — jump to a reference of the symbol on the cursor line.
@@ -49,9 +49,9 @@ impl App {
             0 => self.set_flash_message("No reference in this diff".to_string()),
             1 => self.jump_to_diff_target(candidates[0].target),
             _ => {
-                self.reference_selector_items = candidates;
-                self.reference_selector_index = 0;
-                self.reference_selector_open = true;
+                self.code_nav.reference_selector_items = candidates;
+                self.code_nav.reference_selector_index = 0;
+                self.code_nav.reference_selector_open = true;
             }
         }
     }
@@ -221,9 +221,11 @@ impl App {
     }
 
     pub(super) fn handle_reference_selector_key(&mut self, key: KeyEvent) -> bool {
-        let len = self.reference_selector_items.len();
-        if let Some(index) = self.popup_list_target(key, self.reference_selector_index, len) {
-            self.reference_selector_index = index;
+        let len = self.code_nav.reference_selector_items.len();
+        if let Some(index) =
+            self.popup_list_target(key, self.code_nav.reference_selector_index, len)
+        {
+            self.code_nav.reference_selector_index = index;
             return true;
         }
         match key.code {
@@ -232,8 +234,9 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Char('l') => {
                 let target = self
+                    .code_nav
                     .reference_selector_items
-                    .get(self.reference_selector_index)
+                    .get(self.code_nav.reference_selector_index)
                     .map(|item| item.target);
                 self.close_reference_selector();
                 if let Some(target) = target {
@@ -246,9 +249,9 @@ impl App {
     }
 
     fn close_reference_selector(&mut self) {
-        self.reference_selector_open = false;
-        self.reference_selector_items.clear();
-        self.reference_selector_index = 0;
+        self.code_nav.reference_selector_open = false;
+        self.code_nav.reference_selector_items.clear();
+        self.code_nav.reference_selector_index = 0;
     }
 }
 
@@ -325,7 +328,7 @@ mod tests {
         app.goto_references_at_cursor();
 
         assert_eq!(app.diff_cursor, 4);
-        assert!(!app.reference_selector_open);
+        assert!(!app.code_nav.reference_selector_open);
         assert_eq!(app.jump_list.last(), Some(&(0, 1)));
     }
 
@@ -337,7 +340,7 @@ mod tests {
         app.goto_references_at_cursor();
 
         assert_eq!(app.diff_cursor, 1);
-        assert!(!app.reference_selector_open);
+        assert!(!app.code_nav.reference_selector_open);
     }
 
     /// The usage line `let x = self.config.get(name, value);` mentions several
@@ -372,10 +375,11 @@ mod tests {
         app.goto_references_at_cursor();
 
         assert!(
-            app.reference_selector_open,
+            app.code_nav.reference_selector_open,
             "helper and name are both defined in this diff"
         );
         let symbols: Vec<_> = app
+            .code_nav
             .reference_selector_items
             .iter()
             .map(|item| item.symbol.as_str())
@@ -411,10 +415,10 @@ mod tests {
 
         app.goto_references_at_cursor();
 
-        assert!(app.reference_selector_open);
-        assert_eq!(app.reference_selector_items.len(), 2);
+        assert!(app.code_nav.reference_selector_open);
+        assert_eq!(app.code_nav.reference_selector_items.len(), 2);
         assert_eq!(
-            app.reference_selector_items[0].target.file_index, 0,
+            app.code_nav.reference_selector_items[0].target.file_index, 0,
             "the same-file call site sorts before the cross-file one"
         );
     }
@@ -426,8 +430,8 @@ mod tests {
 
         app.peek_references_at_cursor();
 
-        assert!(app.reference_selector_open);
-        assert_eq!(app.reference_selector_items.len(), 1);
+        assert!(app.code_nav.reference_selector_open);
+        assert_eq!(app.code_nav.reference_selector_items.len(), 1);
         assert_eq!(app.diff_cursor, 1);
         assert!(app.jump_list.is_empty());
     }
@@ -460,7 +464,7 @@ mod tests {
         app.goto_references_at_cursor();
 
         assert_eq!(app.diff_cursor, 1);
-        assert!(!app.reference_selector_open);
+        assert!(!app.code_nav.reference_selector_open);
         assert!(app.flash_message.is_some());
     }
 
@@ -529,18 +533,19 @@ mod tests {
 
         app.peek_references_at_cursor();
 
-        assert!(app.reference_selector_open);
+        assert!(app.code_nav.reference_selector_open);
         assert_eq!(
-            app.reference_selector_items.len(),
+            app.code_nav.reference_selector_items.len(),
             1,
             "only the real call `target();` should remain, got: {:?}",
-            app.reference_selector_items
+            app.code_nav
+                .reference_selector_items
                 .iter()
                 .map(|i| (&i.path, i.new_line))
                 .collect::<Vec<_>>()
         );
-        assert_eq!(app.reference_selector_items[0].path, "src/a.rs");
-        assert_eq!(app.reference_selector_items[0].new_line, 8);
+        assert_eq!(app.code_nav.reference_selector_items[0].path, "src/a.rs");
+        assert_eq!(app.code_nav.reference_selector_items[0].new_line, 8);
     }
 
     #[test]
@@ -587,9 +592,9 @@ mod tests {
 
         app.peek_references_at_cursor();
 
-        assert!(app.reference_selector_open);
-        assert_eq!(app.reference_selector_items.len(), 1);
-        assert_eq!(app.reference_selector_items[0].new_line, 10);
+        assert!(app.code_nav.reference_selector_open);
+        assert_eq!(app.code_nav.reference_selector_items.len(), 1);
+        assert_eq!(app.code_nav.reference_selector_items[0].new_line, 10);
     }
 
     #[test]
@@ -642,8 +647,9 @@ mod tests {
 
         app.peek_references_at_cursor();
 
-        assert!(app.reference_selector_open);
+        assert!(app.code_nav.reference_selector_open);
         let lines: Vec<u64> = app
+            .code_nav
             .reference_selector_items
             .iter()
             .map(|i| i.new_line)
@@ -717,10 +723,10 @@ fn real_caller() {
 
         app.peek_references_at_cursor();
 
-        assert!(app.reference_selector_open);
-        assert_eq!(app.reference_selector_items.len(), 1);
+        assert!(app.code_nav.reference_selector_open);
+        assert_eq!(app.code_nav.reference_selector_items.len(), 1);
         assert_eq!(
-            app.reference_selector_items[0].new_line, 8,
+            app.code_nav.reference_selector_items[0].new_line, 8,
             "shadowed parameter `target` on line 4 must not be reported as a reference to fn target"
         );
     }

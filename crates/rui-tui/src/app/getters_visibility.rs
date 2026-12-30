@@ -74,7 +74,7 @@ impl App {
                 && c.attention_filter == self.attention_filter
                 && c.sort_key == self.sort_key
                 && c.sort_dir == self.sort_dir
-                && c.pr_version == self.pr_version
+                && c.pr_version == self.versions.prs()
                 && c.awaiting_input_agents == awaiting_input_agents
             {
                 return Rc::clone(&c.value);
@@ -95,7 +95,7 @@ impl App {
             attention_filter: self.attention_filter,
             sort_key: self.sort_key,
             sort_dir: self.sort_dir,
-            pr_version: self.pr_version,
+            pr_version: self.versions.prs(),
             awaiting_input_agents,
             value: Rc::clone(&result),
             collapsed_groups: Rc::new(collapsed_groups),
@@ -317,11 +317,11 @@ impl App {
                 && c.hide_generated == self.hide_generated
                 && c.hide_viewed == self.hide_viewed
                 && c.ignore_whitespace == self.diff_ignore_whitespace
-                && c.collapsed_version == self.collapsed_version
+                && c.collapsed_version == self.versions.collapsed()
                 && c.file_sort_key == self.file_sort_key
                 && c.file_sort_dir == self.file_sort_dir
                 && c.file_list_view_mode == self.file_list_view_mode
-                && c.file_version == self.file_version
+                && c.file_version == self.versions.files()
                 && c.related_source_root == related_source_root
             {
                 return Rc::clone(&c.value);
@@ -336,11 +336,11 @@ impl App {
             hide_generated: self.hide_generated,
             hide_viewed: self.hide_viewed,
             ignore_whitespace: self.diff_ignore_whitespace,
-            collapsed_version: self.collapsed_version,
+            collapsed_version: self.versions.collapsed(),
             file_sort_key: self.file_sort_key,
             file_sort_dir: self.file_sort_dir,
             file_list_view_mode: self.file_list_view_mode,
-            file_version: self.file_version,
+            file_version: self.versions.files(),
             related_source_root,
             value: Rc::clone(&result),
         });
@@ -366,7 +366,7 @@ impl App {
             let cache = self.cached_import_edges.borrow();
             if let Some(ref cached) = *cache
                 && cached.source_root == source_root
-                && cached.fast_file_version == Some(self.file_version)
+                && cached.fast_file_version == Some(self.versions.files())
                 && cached.fast_files_ptr == files_ptr
                 && cached.fast_files_len == files_len
             {
@@ -383,7 +383,7 @@ impl App {
                 && cached.paths.iter().eq(files.iter().map(|file| &file.path))
             {
                 if is_active_slice {
-                    cached.fast_file_version = Some(self.file_version);
+                    cached.fast_file_version = Some(self.versions.files());
                     cached.fast_files_ptr = files_ptr;
                     cached.fast_files_len = files_len;
                 }
@@ -408,7 +408,7 @@ impl App {
             paths: files.iter().map(|file| file.path.clone()).collect(),
             source_root,
             content_fingerprint,
-            fast_file_version: is_active_slice.then_some(self.file_version),
+            fast_file_version: is_active_slice.then_some(self.versions.files()),
             fast_files_ptr: files_ptr,
             fast_files_len: files_len,
             value: Rc::clone(&value),
@@ -1492,7 +1492,7 @@ mod tests {
 
         let before = app.import_edges(&app.diff_files.clone());
         app.diff_files[0].viewed = true;
-        app.file_version += 1;
+        app.versions.bump_files();
         let after = app.import_edges(&app.diff_files.clone());
 
         assert!(Rc::ptr_eq(&before, &after));

@@ -312,7 +312,7 @@ const MAX_CONCURRENT_IMAGE_FETCHES: usize = 8;
 
 impl App {
     fn spawn_queued_image_fetches(&mut self, bg_tasks: &mut BgTasks) {
-        if !matches!(&self.image_picker, Some(Some(_))) {
+        if !matches!(&self.images.picker, Some(Some(_))) {
             return;
         }
         let available = MAX_CONCURRENT_IMAGE_FETCHES.saturating_sub(bg_tasks.images.len());
@@ -496,15 +496,15 @@ impl App {
                 last_overlay = cur_overlay;
                 if matches!(self.screen, Screen::Review(_))
                     && self.review_sidebar_open
-                    && self.image_viewer_url.is_none()
-                    && !self.task_log_open
+                    && self.images.viewer_url.is_none()
+                    && !self.task_log.open
                 {
                     let cache_ready =
                         self.cached_visible_files
                             .borrow()
                             .as_ref()
                             .is_some_and(|c| {
-                                c.file_version == self.file_version
+                                c.file_version == self.versions.files()
                                     && c.file_sort_key == self.file_sort_key
                                     && c.file_sort_dir == self.file_sort_dir
                                     && c.file_list_view_mode == self.file_list_view_mode
@@ -628,16 +628,16 @@ impl App {
                 // the one whose Alt+E was the key that got here.
                 let target = if self.comment_editing {
                     EditorTarget::Comment
-                } else if self.merge_popup {
+                } else if self.merge_state.open {
                     EditorTarget::Merge
-                } else if self.submit_popup {
+                } else if self.submit_state.open {
                     EditorTarget::Submit
                 } else {
                     EditorTarget::Comment
                 };
                 let initial_text = match target {
-                    EditorTarget::Submit => textarea_text(&self.submit),
-                    EditorTarget::Merge => textarea_text(&self.merge),
+                    EditorTarget::Submit => textarea_text(&self.submit_state.body),
+                    EditorTarget::Merge => textarea_text(&self.merge_state.body),
                     EditorTarget::Comment => textarea_text(&self.comment),
                 };
                 let (editor_program, editor_base_args) =
@@ -666,8 +666,12 @@ impl App {
                         {
                             let content = content.trim_end().to_string();
                             match target {
-                                EditorTarget::Submit => textarea_set(&mut self.submit, &content),
-                                EditorTarget::Merge => textarea_set(&mut self.merge, &content),
+                                EditorTarget::Submit => {
+                                    textarea_set(&mut self.submit_state.body, &content)
+                                }
+                                EditorTarget::Merge => {
+                                    textarea_set(&mut self.merge_state.body, &content)
+                                }
                                 EditorTarget::Comment => {
                                     if !content.is_empty() && content != initial_text.trim_end() {
                                         // Unchanged text means the editor exited
@@ -1076,7 +1080,7 @@ impl App {
                                 }
                                 self.diff_comments = Arc::new(data.comments);
                                 self.rebuild_comment_index();
-                                self.comments_version += 1;
+                                self.versions.bump_comments();
                                 self.pr_comments = Arc::new(data.pr_comments);
                                 self.comments_loaded = true;
                                 self.sync_unresolved_count_from_review_threads();
@@ -1150,7 +1154,7 @@ impl App {
                                     pr_node_id: self.pr_node_id.clone(),
                                     ci_annotation_map: self.ci_annotation_map.clone(),
                                 });
-                                self.file_version += 1;
+                                self.versions.bump_files();
                                 self.build_timeline();
                                 self.clamp_selection();
                                 } else {
@@ -1183,7 +1187,7 @@ impl App {
                                 }
                             }
                             Err(e) => {
-                                self.file_version += 1;
+                                self.versions.bump_files();
                                 self.set_error_message(format!("{e:#}"));
                             }
                         }
@@ -1716,7 +1720,7 @@ mod tests {
         app.local_mode = false;
         app.pull_requests
             .push(crate::types::PullRequest::for_test("Sixeight", "rui", 1));
-        app.pr_version += 1;
+        app.versions.bump_prs();
         let identity = "rui-agent-Sixeight/rui-1".to_string();
         app.available_background_agents.insert(identity.clone());
         app.background_agent_states

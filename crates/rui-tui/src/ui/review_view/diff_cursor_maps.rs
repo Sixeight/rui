@@ -15,7 +15,7 @@ pub(crate) enum FoldPreviewTarget {
     Adaptive { file_index: usize, start: usize },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct DiffCursorMaps {
     pub(crate) indent_fold: Arc<HashMap<usize, (usize, usize)>>,
     pub(crate) density_fold: Arc<HashMap<usize, (usize, usize)>>,

@@ -31,7 +31,7 @@ impl App {
         let language = find_syntax(&file.path, syntax_set()).name.as_str();
 
         if self.collapsed_dirs.remove(&dir) {
-            self.collapsed_version += 1;
+            self.versions.bump_collapsed();
         }
         if self.hide_generated && is_generated {
             self.hide_generated = false;
@@ -313,8 +313,11 @@ impl App {
 
     pub(super) fn jump_to_next_cluster(&mut self) -> bool {
         let target = {
-            let rows = self.cluster_cursor_rows.borrow();
-            rows.iter().copied().find(|&row| row > self.diff_cursor)
+            let maps = self.cursor_maps.borrow();
+            maps.cluster_rows
+                .iter()
+                .copied()
+                .find(|&row| row > self.diff_cursor)
         };
         if let Some(target) = target {
             self.push_jump_mark();
@@ -329,8 +332,9 @@ impl App {
 
     pub(super) fn jump_to_prev_cluster(&mut self) -> bool {
         let target = {
-            let rows = self.cluster_cursor_rows.borrow();
-            rows.iter()
+            let maps = self.cursor_maps.borrow();
+            maps.cluster_rows
+                .iter()
                 .rev()
                 .copied()
                 .find(|&row| row < self.diff_cursor)
@@ -387,10 +391,10 @@ impl App {
         }
 
         let target = {
-            let rows = self.cluster_cursor_rows.borrow();
+            let maps = self.cursor_maps.borrow();
             match kind {
-                PendingClusterJump::First => rows.first().copied(),
-                PendingClusterJump::Last => rows.last().copied(),
+                PendingClusterJump::First => maps.cluster_rows.first().copied(),
+                PendingClusterJump::Last => maps.cluster_rows.last().copied(),
             }
         };
 
@@ -563,7 +567,8 @@ impl App {
     }
 
     fn resolve_context_target_from_hunk_map(&self) -> Option<ContextExpandTarget> {
-        let map = self.hunk_header_cursor_map.borrow();
+        let maps = self.cursor_maps.borrow();
+        let map = &maps.hunk_header;
         map.get(&self.diff_cursor)
             .copied()
             .or_else(|| {
@@ -609,7 +614,7 @@ impl App {
             ExpandTargetResult::Expanded(target, lines) => {
                 self.expanded_ranges
                     .insert((self.diff_file_index, target), lines);
-                self.comments_version += 1;
+                self.versions.bump_comments();
             }
             ExpandTargetResult::NoSource => {
                 self.flash_message = Some((
@@ -634,7 +639,7 @@ impl App {
         if let Some(target) = self.expanded_context_target_at_cursor() {
             let key = (self.diff_file_index, target);
             if self.expanded_ranges.remove(&key).is_some() {
-                self.comments_version += 1;
+                self.versions.bump_comments();
                 return;
             }
         }
@@ -646,7 +651,7 @@ impl App {
             for candidate in [target, target.opposite()] {
                 let key = (self.diff_file_index, candidate);
                 if self.expanded_ranges.remove(&key).is_some() {
-                    self.comments_version += 1;
+                    self.versions.bump_comments();
                     return;
                 }
             }
@@ -662,7 +667,7 @@ impl App {
 
         if let Some(key) = keys_to_try.first() {
             self.expanded_ranges.remove(key);
-            self.comments_version += 1;
+            self.versions.bump_comments();
         }
     }
 }
@@ -699,7 +704,7 @@ mod tests {
             DiffFile::from_status("src/d.rs", "modified"),
             DiffFile::from_status("src/e.rs", "modified"),
         ]);
-        app.file_version += 1;
+        app.versions.bump_files();
 
         let nav = app.file_list_nav_items();
 
@@ -720,7 +725,7 @@ mod tests {
             DiffFile::from_status("docs/review.md", "modified"),
         ];
         app.file_list_view_mode = FileListViewMode::Categories;
-        app.file_version += 1;
+        app.versions.bump_files();
 
         let nav = app.file_list_nav_items();
         assert!(
@@ -753,7 +758,7 @@ mod tests {
         ]);
         app.file_list_view_mode = FileListViewMode::Categories;
         app.collapsed_dirs.insert("app".to_string());
-        app.collapsed_version += 1;
+        app.versions.bump_collapsed();
 
         let layout = app.file_list_layout();
         let layout_files = layout
@@ -846,7 +851,7 @@ mod tests {
         app.file_list_view_mode = FileListViewMode::Flat;
         app.collapsed_dirs
             .extend(["src".to_string(), "docs".to_string()]);
-        app.collapsed_version += 1;
+        app.versions.bump_collapsed();
 
         assert_eq!(
             app.file_list_layout(),

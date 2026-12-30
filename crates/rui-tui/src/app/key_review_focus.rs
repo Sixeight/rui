@@ -28,7 +28,7 @@ impl App {
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
                 if let Some(dir) = self.focused_dir.take() {
                     self.collapsed_dirs.remove(&dir);
-                    self.collapsed_version += 1;
+                    self.versions.bump_collapsed();
                     if let Some(first) = self
                         .diff_files()
                         .iter()
@@ -222,7 +222,7 @@ impl App {
                     && let Some(index) = self.resolve_pending_comment_index()
                 {
                     self.review.remove_comment(index);
-                    self.comments_version += 1;
+                    self.versions.bump_comments();
                 }
             }
             KeyCode::Char('y') => {
@@ -333,7 +333,7 @@ mod tests {
             .collect();
         app.diff_file_index = 0;
         app.pr_panel_view = PrPanelView::None;
-        app.file_version += 1;
+        app.versions.bump_files();
 
         let nav_before = app.file_list_nav_items();
         let before_pos = nav_before
@@ -369,7 +369,7 @@ mod tests {
         app.diff_files[0].viewed = true;
         app.diff_file_index = 0;
         app.pr_panel_view = PrPanelView::None;
-        app.file_version += 1;
+        app.versions.bump_files();
 
         let before = app.current_nav_item();
         app.handle_file_list_review_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
@@ -459,7 +459,7 @@ mod tests {
             "modified",
         )];
         app.diff_file_index = 0;
-        app.file_version += 1;
+        app.versions.bump_files();
         assert!(!app.diff_files[0].viewed);
 
         app.handle_diff_content_review_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));

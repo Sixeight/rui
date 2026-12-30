@@ -5,10 +5,18 @@ use rui_core::source::{FileImports, FileSymbolAnalysis, ScopePath, ScopeSegment,
 
 mod builtins;
 mod imports;
+#[cfg(any(
+    feature = "rust",
+    feature = "typescript",
+    feature = "javascript",
+    feature = "go",
+    feature = "python"
+))]
 mod symbols;
 
 pub type ImportExtractor = fn(tree_sitter::Node<'_>, &[u8], &mut Vec<String>);
 pub type ImportResolver = fn(&str, &str, &[&str]) -> Option<usize>;
+pub type SymbolExtractor = fn(tree_sitter::Node<'_>, &[u8]) -> FileSymbolAnalysis;
 
 pub struct ScopeRule {
     pub node_kind: String,
@@ -38,6 +46,8 @@ pub struct LanguageConfig {
     pub imports: ImportExtractor,
     /// None uses the builtin module-path resolver.
     pub resolve_import: Option<ImportResolver>,
+    /// Optional per-language symbol extractor used by `SourceAnalyzer::file_symbols`.
+    pub symbols: Option<SymbolExtractor>,
 }
 
 impl LanguageConfig {
@@ -48,6 +58,7 @@ impl LanguageConfig {
             control_kinds: Vec::new(),
             imports: empty_imports,
             resolve_import: None,
+            symbols: None,
         }
     }
 }
@@ -256,10 +267,11 @@ impl SourceAnalyzer for LanguageRegistry {
 
     fn file_symbols(&self, path: &str, source: &str) -> Option<FileSymbolAnalysis> {
         let config = self.language(path)?;
+        let extract = config.symbols?;
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&config.language).ok()?;
         let tree = parser.parse(source, None)?;
-        symbols::extract_file_symbols(path, tree.root_node(), source.as_bytes())
+        Some(extract(tree.root_node(), source.as_bytes()))
     }
 }
 

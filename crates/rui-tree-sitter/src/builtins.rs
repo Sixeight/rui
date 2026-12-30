@@ -78,6 +78,17 @@ fn config(language: tree_sitter::Language, path: &str) -> LanguageConfig {
         "py" => crate::imports::python_imports,
         _ => crate::empty_imports,
     };
+    config.symbols = match ext {
+        #[cfg(feature = "rust")]
+        "rs" => Some(crate::symbols::rust_symbols),
+        #[cfg(any(feature = "typescript", feature = "javascript"))]
+        "ts" | "js" => Some(crate::symbols::ts_js_symbols),
+        #[cfg(feature = "go")]
+        "go" => Some(crate::symbols::go_symbols),
+        #[cfg(feature = "python")]
+        "py" => Some(crate::symbols::python_symbols),
+        _ => None,
+    };
     config
 }
 

@@ -3,6 +3,7 @@ pub(crate) mod ci_log;
 mod clusters;
 mod conversation;
 pub(crate) mod diff_cursor_maps;
+mod diff_shared;
 mod file_list;
 mod fold_preview;
 mod helpers;

@@ -16,7 +16,6 @@ anyhow.workspace = true
 similar.workspace = true
 base64.workspace = true
 reqwest.workspace = true
-fs2.workspace = true
 glob-match.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

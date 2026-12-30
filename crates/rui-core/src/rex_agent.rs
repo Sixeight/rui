@@ -159,7 +159,7 @@ impl RexAgentBackend {
             .read(true)
             .write(true)
             .open(self.lock_path())?;
-        fs2::FileExt::lock_exclusive(&lock)?;
+        lock.lock()?;
         Ok(lock)
     }
 

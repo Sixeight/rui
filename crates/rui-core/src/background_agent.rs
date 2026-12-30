@@ -399,7 +399,7 @@ impl ClaudeCode {
             .read(true)
             .write(true)
             .open(&self.launch_lock)?;
-        fs2::FileExt::lock_exclusive(&lock)?;
+        lock.lock()?;
         Ok(lock)
     }
 

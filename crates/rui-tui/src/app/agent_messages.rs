@@ -194,7 +194,7 @@ mod tests {
 
         press(&mut app, KeyCode::Char('?'));
 
-        assert!(!app.help_open);
+        assert!(!app.help.open);
         assert!(app.agent_messages_open());
     }
 

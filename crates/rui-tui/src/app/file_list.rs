@@ -196,8 +196,8 @@ impl App {
         {
             let cache = self.cached_file_list_layout.borrow();
             if let Some(ref c) = *cache
-                && c.file_version == self.file_version
-                && c.collapsed_version == self.collapsed_version
+                && c.file_version == self.versions.files()
+                && c.collapsed_version == self.versions.collapsed()
                 && c.view_mode == self.file_list_view_mode
                 && Rc::ptr_eq(&c.visible_files, &visible_indices)
             {
@@ -211,8 +211,8 @@ impl App {
             self.build_file_list_layout(&visible_indices, categories.as_deref().map(Vec::as_slice));
         let layout = Rc::new(layout);
         *self.cached_file_list_layout.borrow_mut() = Some(FileListLayoutCache {
-            file_version: self.file_version,
-            collapsed_version: self.collapsed_version,
+            file_version: self.versions.files(),
+            collapsed_version: self.versions.collapsed(),
             view_mode: self.file_list_view_mode,
             visible_files: visible_indices,
             show_dir_headers,
@@ -618,7 +618,7 @@ mod tests {
         assert!(std::rc::Rc::ptr_eq(&first, &second));
 
         app.collapsed_dirs.insert("src".to_string());
-        app.collapsed_version += 1;
+        app.versions.bump_collapsed();
         let (after_collapse, _) = app.cached_file_list_layout();
         assert!(!std::rc::Rc::ptr_eq(&first, &after_collapse));
 

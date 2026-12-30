@@ -64,7 +64,7 @@ impl App {
         self.pr_panel_view = PrPanelView::Conversation;
         self.diff_focus = DiffFocus::DiffContent;
         self.reset_diff_scroll();
-        self.comments_version += 1;
+        self.versions.bump_comments();
     }
 
     /// Files, renames, and changed definitions, so the command can compare the
@@ -157,7 +157,7 @@ impl App {
             && summary.original_expanded != expanded
         {
             summary.original_expanded = expanded;
-            self.comments_version += 1;
+            self.versions.bump_comments();
             self.reset_diff_scroll();
         }
         true
@@ -179,7 +179,7 @@ impl App {
                 };
                 if let Some(summary) = self.description_summary.as_mut() {
                     summary.output = Some(result);
-                    self.comments_version += 1;
+                    self.versions.bump_comments();
                 }
             }
             return true;

@@ -87,31 +87,31 @@ impl App {
     ) {
         let epoch = current_epoch();
         let next = self.rex_resume_target();
-        if self.rex_resume_epoch == epoch && self.rex_resume_sent == next {
+        if self.rex_sync.resume_epoch == epoch && self.rex_sync.resume_sent == next {
             return;
         }
-        let time = now.max(self.rex_resume_last_time);
+        let time = now.max(self.rex_sync.resume_last_time);
 
         if let Some(target) = next
             && let Some(bytes) = encode_report(pid, time, &target, token)
         {
             if write_batch(out, &bytes).is_ok() {
-                self.rex_resume_sent = Some(target);
-                self.rex_resume_epoch = epoch;
-                self.rex_resume_last_time = time;
+                self.rex_sync.resume_sent = Some(target);
+                self.rex_sync.resume_epoch = epoch;
+                self.rex_sync.resume_last_time = time;
             }
             return;
         }
 
         // Spec: if the command becomes unreportable (invalid or over limit),
         // clear the previous record so an outdated command is not resumed.
-        if self.rex_resume_sent.is_some()
+        if self.rex_sync.resume_sent.is_some()
             && let Some(bytes) = encode_clear(pid, time, token)
             && write_batch(out, &bytes).is_ok()
         {
-            self.rex_resume_sent = None;
-            self.rex_resume_epoch = epoch;
-            self.rex_resume_last_time = time;
+            self.rex_sync.resume_sent = None;
+            self.rex_sync.resume_epoch = epoch;
+            self.rex_sync.resume_last_time = time;
         }
     }
 
@@ -122,12 +122,12 @@ impl App {
         now: u64,
         token: &ResumeToken,
     ) {
-        let time = now.max(self.rex_resume_last_time);
+        let time = now.max(self.rex_sync.resume_last_time);
         if let Some(bytes) = encode_clear(pid, time, token)
             && write_batch(out, &bytes).is_ok()
         {
-            self.rex_resume_sent = None;
-            self.rex_resume_last_time = time;
+            self.rex_sync.resume_sent = None;
+            self.rex_sync.resume_last_time = time;
         }
     }
 }
@@ -249,7 +249,7 @@ mod tests {
 
         let mut broken = BrokenWrite;
         app.emit_rex_resume_if_changed_with(&mut broken, 74877, 1795543200, &tok);
-        assert!(app.rex_resume_sent.is_none());
+        assert!(app.rex_sync.resume_sent.is_none());
 
         let mut buf = Vec::new();
         app.emit_rex_resume_if_changed_with(&mut buf, 74877, 1795543200, &tok);
@@ -301,7 +301,7 @@ mod tests {
         // Even if clock stepped backwards slightly, clear keeps time >= last sent.
         app.clear_rex_resume_with(&mut buf, 74877, 1795543195, &tok);
         assert_eq!(buf, encode_clear(74877, 1795543200, &tok).unwrap());
-        assert!(app.rex_resume_sent.is_none());
+        assert!(app.rex_sync.resume_sent.is_none());
     }
 
     #[test]
@@ -314,12 +314,12 @@ mod tests {
 
         let mut buf = Vec::new();
         app.emit_rex_resume_if_changed_with(&mut buf, 74877, 1795543200, &tok);
-        assert!(app.rex_resume_sent.is_some());
+        assert!(app.rex_sync.resume_sent.is_some());
         buf.clear();
 
         app.resume_cwd = Some(std::path::PathBuf::from(format!("/{}", "x".repeat(2000))));
         app.emit_rex_resume_if_changed_with(&mut buf, 74877, 1795543205, &tok);
         assert_eq!(buf, encode_clear(74877, 1795543205, &tok).unwrap());
-        assert!(app.rex_resume_sent.is_none());
+        assert!(app.rex_sync.resume_sent.is_none());
     }
 }

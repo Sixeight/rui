@@ -19,8 +19,8 @@ impl App {
     /// characters someone types into a review body.
     pub(super) fn is_text_input_active(&self) -> bool {
         self.comment_editing
-            || self.submit_popup
-            || self.merge_popup
+            || self.submit_state.open
+            || self.merge_state.open
             || self.url_input_popup
             || self.agent_instruction_popup
             || (self.agent_list.open && self.agent_list.worktree_form.is_some())
@@ -35,10 +35,10 @@ impl App {
                 .is_some_and(|popup| popup.editing())
             || self.search.editing
             || self.diff_search.editing
-            || self.ci_search.editing
-            || self.symbol_outline_search.editing
-            || (self.help_open && self.help_search_editing)
-            || (self.url_selector_open && self.url_selector_searching)
+            || self.ci_popup.search.editing
+            || self.code_nav.symbol_outline_search.editing
+            || (self.help.open && self.help.search_editing)
+            || (self.code_nav.url_selector_open && self.code_nav.url_selector_searching)
             || (self.agent_list.open && self.agent_list.search.editing)
     }
 
@@ -90,7 +90,7 @@ impl App {
     }
 
     pub(crate) fn pr_version(&self) -> usize {
-        self.pr_version
+        self.versions.prs()
     }
 
     pub(crate) fn pr_status_generation(&self) -> usize {
@@ -115,7 +115,7 @@ impl App {
     #[cfg(test)]
     pub(crate) fn set_pull_requests_for_test(&mut self, pull_requests: Vec<PullRequest>) {
         self.pull_requests = pull_requests;
-        self.pr_version += 1;
+        self.versions.bump_prs();
     }
 
     #[cfg(test)]
@@ -350,7 +350,7 @@ impl App {
     #[cfg(test)]
     pub(crate) fn set_diff_files_for_test(&mut self, files: Vec<DiffFile>) {
         self.diff_files = files;
-        self.file_version += 1;
+        self.versions.bump_files();
     }
 
     #[cfg(test)]
@@ -362,7 +362,7 @@ impl App {
     ) {
         self.expanded_ranges
             .insert((file_index, ContextExpandTarget::above(hunk_index)), lines);
-        self.comments_version += 1;
+        self.versions.bump_comments();
     }
 
     #[cfg(test)]
@@ -373,7 +373,7 @@ impl App {
         lines: Vec<String>,
     ) {
         self.expanded_ranges.insert((file_index, target), lines);
-        self.comments_version += 1;
+        self.versions.bump_comments();
     }
 
     #[cfg(test)]
@@ -492,7 +492,7 @@ impl App {
 
     pub(crate) fn review_file_categories(&self) -> Rc<Vec<crate::types::ReviewFileCategory>> {
         if let Some((version, categories)) = self.cached_review_file_categories.borrow().as_ref()
-            && *version == self.file_version
+            && *version == self.versions.files()
         {
             return Rc::clone(categories);
         }
@@ -504,7 +504,7 @@ impl App {
                 .collect(),
         );
         *self.cached_review_file_categories.borrow_mut() =
-            Some((self.file_version, Rc::clone(&categories)));
+            Some((self.versions.files(), Rc::clone(&categories)));
         categories
     }
 

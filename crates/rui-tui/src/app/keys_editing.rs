@@ -44,7 +44,7 @@ impl App {
             stack_top: Some(_),
             merge_stack,
             ..
-        }) = &mut self.merge_popup_mode
+        }) = &mut self.merge_state.mode
         {
             *merge_stack = !*merge_stack;
             return true;
@@ -53,14 +53,15 @@ impl App {
     }
 
     fn apply_merge_focused_option(&mut self) {
-        self.merge_method = apply_merge_focus_selection(self.merge_focus, self.merge_method);
-        match self.merge_focus {
+        self.merge_state.method =
+            apply_merge_focus_selection(self.merge_state.focus, self.merge_state.method);
+        match self.merge_state.focus {
             MergeFocus::ScopeSingle => {
                 if let Some(MergePopupMode::Single {
                     stack_top: Some(_),
                     merge_stack,
                     ..
-                }) = &mut self.merge_popup_mode
+                }) = &mut self.merge_state.mode
                 {
                     *merge_stack = false;
                 }
@@ -70,7 +71,7 @@ impl App {
                     stack_top: Some(_),
                     merge_stack,
                     ..
-                }) = &mut self.merge_popup_mode
+                }) = &mut self.merge_state.mode
                 {
                     *merge_stack = true;
                 }
@@ -80,7 +81,7 @@ impl App {
     }
 
     fn submit_merge_popup(&mut self) {
-        match self.merge_popup_mode.clone() {
+        match self.merge_state.mode.clone() {
             Some(MergePopupMode::Single {
                 pr,
                 stack_top,
@@ -181,7 +182,7 @@ impl App {
     }
 
     pub(super) fn handle_merge_popup_key(&mut self, key: KeyEvent) -> bool {
-        if !self.merge_popup {
+        if !self.merge_state.open {
             return false;
         }
 
@@ -193,28 +194,28 @@ impl App {
                 }
                 KeyCode::Tab | KeyCode::BackTab => {
                     let reverse = key.code == KeyCode::BackTab;
-                    let merge_body = textarea_text(&self.merge);
+                    let merge_body = textarea_text(&self.merge_state.body);
                     if should_cycle_merge_snippet(&merge_body, &self.config.snippets.merge) {
                         self.cycle_merge_snippet(reverse);
                     }
                 }
-                _ if is_newline_key(key) => self.merge.insert_newline(),
-                _ if apply_visual_move(&mut self.merge, width, key) => {}
+                _ if is_newline_key(key) => self.merge_state.body.insert_newline(),
+                _ if apply_visual_move(&mut self.merge_state.body, width, key) => {}
                 KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::ALT) => {
                     self.launch_editor = true;
                 }
                 KeyCode::Enter => {
-                    if textarea_text(&self.merge).trim().is_empty() {
+                    if textarea_text(&self.merge_state.body).trim().is_empty() {
                         self.flash_message =
                             Some(("Comment cannot be empty".to_string(), self.tick_count + 25));
                         return true;
                     }
-                    if self.merge_popup_target.is_some() {
+                    if self.merge_state.target.is_some() {
                         self.pending_action = Some(PendingAction::PostMergeComment);
                     }
                 }
                 _ => {
-                    self.merge.input(key);
+                    self.merge_state.body.input(key);
                 }
             }
             return true;
@@ -227,7 +228,7 @@ impl App {
 
         let has_stack_scope = self.merge_popup_has_stack_toggle();
         let is_option_focus = matches!(
-            self.merge_focus,
+            self.merge_state.focus,
             MergeFocus::ScopeSingle
                 | MergeFocus::ScopeStack
                 | MergeFocus::MethodSquash
@@ -240,12 +241,15 @@ impl App {
                     self.close_merge_popup();
                 }
                 KeyCode::Tab => {
-                    self.merge_focus =
-                        cycle_merge_focus_with_stack(self.merge_focus, false, has_stack_scope);
+                    self.merge_state.focus = cycle_merge_focus_with_stack(
+                        self.merge_state.focus,
+                        false,
+                        has_stack_scope,
+                    );
                 }
                 KeyCode::BackTab => {
-                    self.merge_focus =
-                        cycle_merge_focus_with_stack(self.merge_focus, true, has_stack_scope);
+                    self.merge_state.focus =
+                        cycle_merge_focus_with_stack(self.merge_state.focus, true, has_stack_scope);
                 }
                 KeyCode::Char(' ') => {
                     self.apply_merge_focused_option();
@@ -264,11 +268,11 @@ impl App {
                 }
                 KeyCode::Tab | KeyCode::BackTab => {
                     let reverse = key.code == KeyCode::BackTab;
-                    let merge_body = textarea_text(&self.merge);
+                    let merge_body = textarea_text(&self.merge_state.body);
                     if should_cycle_merge_snippet(&merge_body, &self.config.snippets.merge) {
                         self.cycle_merge_snippet(reverse);
                     } else {
-                        self.merge_focus = if reverse {
+                        self.merge_state.focus = if reverse {
                             MergeFocus::MethodRebase
                         } else if has_stack_scope {
                             MergeFocus::ScopeSingle
@@ -278,9 +282,9 @@ impl App {
                     }
                 }
                 _ if is_newline_key(key) => {
-                    self.merge.insert_newline();
+                    self.merge_state.body.insert_newline();
                 }
-                _ if apply_visual_move(&mut self.merge, width, key) => {}
+                _ if apply_visual_move(&mut self.merge_state.body, width, key) => {}
                 KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::ALT) => {
                     self.launch_editor = true;
                 }
@@ -288,7 +292,7 @@ impl App {
                     self.submit_merge_popup();
                 }
                 _ => {
-                    self.merge.input(key);
+                    self.merge_state.body.input(key);
                 }
             }
         }
@@ -297,12 +301,12 @@ impl App {
     }
 
     pub(super) fn handle_submit_popup_key(&mut self, key: KeyEvent) -> bool {
-        if !self.submit_popup {
+        if !self.submit_state.open {
             return false;
         }
 
         let is_event_focus = matches!(
-            self.submit_focus,
+            self.submit_state.focus,
             SubmitFocus::EventComment
                 | SubmitFocus::EventApprove
                 | SubmitFocus::EventRequestChanges
@@ -310,10 +314,10 @@ impl App {
         if is_event_focus {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
-                    self.submit_popup = false;
+                    self.submit_state.open = false;
                 }
                 KeyCode::Tab => {
-                    self.submit_focus = match self.submit_focus {
+                    self.submit_state.focus = match self.submit_state.focus {
                         SubmitFocus::EventComment => {
                             if self.is_current_pr_mine() {
                                 SubmitFocus::EventRequestChanges
@@ -327,7 +331,7 @@ impl App {
                     };
                 }
                 KeyCode::BackTab => {
-                    self.submit_focus = match self.submit_focus {
+                    self.submit_state.focus = match self.submit_state.focus {
                         SubmitFocus::EventComment => SubmitFocus::Body,
                         SubmitFocus::EventApprove => SubmitFocus::EventComment,
                         SubmitFocus::EventRequestChanges => {
@@ -341,13 +345,15 @@ impl App {
                     };
                 }
                 KeyCode::Enter => {
-                    if self.submit_focus == SubmitFocus::EventApprove && self.is_current_pr_mine() {
+                    if self.submit_state.focus == SubmitFocus::EventApprove
+                        && self.is_current_pr_mine()
+                    {
                         self.flash_message = Some((
                             "Cannot approve your own PR".to_string(),
                             self.tick_count + 25,
                         ));
                     } else {
-                        self.submit_event = match self.submit_focus {
+                        self.submit_state.event = match self.submit_state.focus {
                             SubmitFocus::EventComment => ReviewEvent::Comment,
                             SubmitFocus::EventApprove => ReviewEvent::Approve,
                             SubmitFocus::EventRequestChanges => ReviewEvent::RequestChanges,
@@ -362,27 +368,27 @@ impl App {
             let width = self.text_input_width();
             match key.code {
                 KeyCode::Esc => {
-                    self.submit_popup = false;
+                    self.submit_state.open = false;
                 }
                 KeyCode::Tab => {
-                    if textarea_is_empty(&self.submit) {
-                        textarea_set(&mut self.submit, &lgtm_message());
+                    if textarea_is_empty(&self.submit_state.body) {
+                        textarea_set(&mut self.submit_state.body, &lgtm_message());
                     } else {
-                        self.submit_focus = SubmitFocus::EventComment;
+                        self.submit_state.focus = SubmitFocus::EventComment;
                     }
                 }
                 _ if is_newline_key(key) => {
-                    self.submit.insert_newline();
+                    self.submit_state.body.insert_newline();
                 }
                 KeyCode::Enter => {
                     self.pending_action = Some(PendingAction::SubmitReview);
                 }
-                _ if apply_visual_move(&mut self.submit, width, key) => {}
+                _ if apply_visual_move(&mut self.submit_state.body, width, key) => {}
                 KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::ALT) => {
                     self.launch_editor = true;
                 }
                 _ => {
-                    self.submit.input(key);
+                    self.submit_state.body.input(key);
                 }
             }
         }
@@ -585,8 +591,8 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
-        app.merge_popup = true;
-        app.merge_focus = MergeFocus::Body;
+        app.merge_state.open = true;
+        app.merge_state.focus = MergeFocus::Body;
         app
     }
 
@@ -626,8 +632,8 @@ mod tests {
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
 
-        assert_eq!(textarea_text(&app.merge), "j");
-        assert_eq!(app.merge_focus, MergeFocus::Body);
+        assert_eq!(textarea_text(&app.merge_state.body), "j");
+        assert_eq!(app.merge_state.focus, MergeFocus::Body);
     }
 
     #[test]
@@ -643,7 +649,7 @@ mod tests {
             app.pending_action,
             Some(PendingAction::EnableAutoMerge(_))
         ));
-        assert!(!app.merge_popup);
+        assert!(!app.merge_state.open);
     }
 
     #[test]
@@ -685,9 +691,9 @@ mod tests {
             .push(PullRequest::for_test("owner", "repo", 1));
         app.pull_requests[0].is_author = true;
         app.pull_requests[0].auto_merge_enabled = true;
-        app.merge_popup_posts_comment = true;
-        app.merge_popup_target = Some(("owner".to_string(), "repo".to_string(), 1));
-        textarea_set(&mut app.merge, "Thanks!");
+        app.merge_state.posts_comment = true;
+        app.merge_state.target = Some(("owner".to_string(), "repo".to_string(), 1));
+        textarea_set(&mut app.merge_state.body, "Thanks!");
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
@@ -708,9 +714,9 @@ mod tests {
         app.pull_requests[1].auto_merge_enabled = true;
         app.selected_index = 0;
         app.screen = Screen::Review(1);
-        app.merge_popup_posts_comment = true;
-        app.merge_popup_target = Some(("owner".to_string(), "repo".to_string(), 2));
-        textarea_set(&mut app.merge, "Thanks!");
+        app.merge_state.posts_comment = true;
+        app.merge_state.target = Some(("owner".to_string(), "repo".to_string(), 2));
+        textarea_set(&mut app.merge_state.body, "Thanks!");
 
         assert!(app.merge_posts_comment());
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -728,13 +734,13 @@ mod tests {
             .push(PullRequest::for_test("owner", "repo", 1));
         app.pull_requests[0].is_author = true;
         app.pull_requests[0].auto_merge_enabled = true;
-        app.merge_popup_posts_comment = true;
-        app.merge_popup_target = Some(("owner".to_string(), "repo".to_string(), 1));
+        app.merge_state.posts_comment = true;
+        app.merge_state.target = Some(("owner".to_string(), "repo".to_string(), 1));
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
 
-        assert_eq!(app.merge_focus, MergeFocus::Body);
-        assert_eq!(textarea_text(&app.merge), "x");
+        assert_eq!(app.merge_state.focus, MergeFocus::Body);
+        assert_eq!(textarea_text(&app.merge_state.body), "x");
         assert!(app.pending_action.is_none());
     }
 
@@ -745,8 +751,8 @@ mod tests {
             .push(PullRequest::for_test("owner", "repo", 1));
         app.pull_requests[0].is_author = true;
         app.pull_requests[0].auto_merge_enabled = true;
-        app.merge_popup_posts_comment = true;
-        app.merge_popup_target = Some(("owner".to_string(), "repo".to_string(), 1));
+        app.merge_state.posts_comment = true;
+        app.merge_state.target = Some(("owner".to_string(), "repo".to_string(), 1));
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
@@ -766,9 +772,9 @@ mod tests {
         pr.is_author = true;
         pr.auto_merge_enabled = true;
         app.pull_requests = vec![pr];
-        app.merge_popup_posts_comment = true;
-        app.merge_popup_target = Some(("owner".to_string(), "repo".to_string(), 1));
-        textarea_set(&mut app.merge, "Thanks!");
+        app.merge_state.posts_comment = true;
+        app.merge_state.target = Some(("owner".to_string(), "repo".to_string(), 1));
+        textarea_set(&mut app.merge_state.body, "Thanks!");
 
         app.pull_requests[0].auto_merge_enabled = false;
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -787,12 +793,14 @@ mod tests {
         let mut app = test_app();
         let width = app.text_input_width();
         let long = "word ".repeat(width);
-        textarea_set(&mut app.merge, &long);
-        app.merge.move_cursor(tui_textarea::CursorMove::Jump(0, 0));
+        textarea_set(&mut app.merge_state.body, &long);
+        app.merge_state
+            .body
+            .move_cursor(tui_textarea::CursorMove::Jump(0, 0));
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
 
-        let (row, col) = app.merge.cursor();
+        let (row, col) = app.merge_state.body.cursor();
         assert_eq!(row, 0, "Down left the only logical line");
         assert!(col > 0, "Down did not advance to the next wrapped row");
     }
@@ -804,7 +812,11 @@ mod tests {
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT));
 
         assert!(app.launch_editor);
-        assert_eq!(textarea_text(&app.merge), "", "Alt+E typed an e as well");
+        assert_eq!(
+            textarea_text(&app.merge_state.body),
+            "",
+            "Alt+E typed an e as well"
+        );
     }
 
     #[test]
@@ -812,23 +824,25 @@ mod tests {
         let mut app = test_app();
         let width = app.text_input_width();
         let long = "word ".repeat(width);
-        textarea_set(&mut app.merge, &long);
-        app.merge.move_cursor(tui_textarea::CursorMove::Jump(0, 0));
+        textarea_set(&mut app.merge_state.body, &long);
+        app.merge_state
+            .body
+            .move_cursor(tui_textarea::CursorMove::Jump(0, 0));
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
 
-        let (_, col) = app.merge.cursor();
+        let (_, col) = app.merge_state.body.cursor();
         assert!(col > 0 && col < long.chars().count(), "End jumped to {col}");
     }
 
     #[test]
     fn handle_merge_popup_key_keeps_arrow_navigation_inside_body() {
         let mut app = test_app();
-        textarea_set(&mut app.merge, "first\nsecond");
+        textarea_set(&mut app.merge_state.body, "first\nsecond");
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
 
-        assert_eq!(app.merge_focus, MergeFocus::Body);
+        assert_eq!(app.merge_state.focus, MergeFocus::Body);
     }
 
     #[test]
@@ -916,7 +930,7 @@ mod tests {
         assert_eq!(app.merge_popup_title(), " Merge ");
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT));
         assert_eq!(app.merge_popup_title(), " Merge Stack ");
-        assert_eq!(textarea_text(&app.merge), "");
+        assert_eq!(textarea_text(&app.merge_state.body), "");
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
@@ -927,7 +941,7 @@ mod tests {
             }
             _ => panic!("expected EnableAutoMerge for stack top #12"),
         }
-        assert!(!app.merge_popup);
+        assert!(!app.merge_state.open);
     }
 
     #[test]
@@ -939,20 +953,20 @@ mod tests {
         });
         app.pull_requests = vec![official_stack_pr(11, 100, 1), official_stack_pr(12, 100, 2)];
         app.open_merge_popup_for_index(0, false, false);
-        textarea_set(&mut app.merge, "Ship it");
+        textarea_set(&mut app.merge_state.body, "Ship it");
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert_eq!(app.merge_focus, MergeFocus::ScopeSingle);
+        assert_eq!(app.merge_state.focus, MergeFocus::ScopeSingle);
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert_eq!(app.merge_focus, MergeFocus::ScopeStack);
+        assert_eq!(app.merge_state.focus, MergeFocus::ScopeStack);
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
         assert_eq!(app.merge_popup_title(), " Merge Stack ");
-        assert!(app.merge_popup);
+        assert!(app.merge_state.open);
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert_eq!(app.merge_focus, MergeFocus::MethodSquash);
+        assert_eq!(app.merge_state.focus, MergeFocus::MethodSquash);
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert_eq!(app.merge_focus, MergeFocus::MethodMerge);
+        assert_eq!(app.merge_state.focus, MergeFocus::MethodMerge);
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
         match app.pending_action {
@@ -984,7 +998,7 @@ mod tests {
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
-        assert!(!app.merge_popup);
+        assert!(!app.merge_state.open);
         assert!(app.marked_prs.is_empty());
         match app.pending_action {
             Some(PendingAction::EnableAutoMerge(ref req)) => assert_eq!(req.key.2, 12),
@@ -1010,7 +1024,7 @@ mod tests {
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
-        assert!(!app.merge_popup);
+        assert!(!app.merge_state.open);
         assert_eq!(app.marked_prs.len(), 2);
         assert!(app.pending_action.is_none());
     }
@@ -1028,13 +1042,13 @@ mod tests {
         app.pull_requests = vec![pr];
         app.open_merge_popup_for_index(0, false, false);
 
-        assert!(app.merge_popup);
+        assert!(app.merge_state.open);
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
         match app.pending_action {
             Some(PendingAction::EnableAutoMerge(ref req)) => assert_eq!(req.key.2, 42),
             _ => panic!("expected EnableAutoMerge for #42"),
         }
-        assert!(!app.merge_popup);
+        assert!(!app.merge_state.open);
     }
 }

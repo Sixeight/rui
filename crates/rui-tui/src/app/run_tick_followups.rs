@@ -669,7 +669,7 @@ impl App {
                 continue;
             }
             let result = handle.await;
-            self.images_in_flight.borrow_mut().remove(&url);
+            self.images.in_flight.borrow_mut().remove(&url);
             match result {
                 Ok(Ok(crate::media::RemoteMedia::Image(image))) => {
                     // The protocol is built at render time, from the frame that
@@ -700,16 +700,17 @@ impl App {
     /// Take what arrived. The attempts spent getting here are forgotten: they
     /// are what stops a dead URL, and a URL that answered is not one.
     fn record_image_fetch_success(&self, url: String, state: ImageState) {
-        self.image_fetch_attempts.borrow_mut().remove(&url);
-        let protected = self.images_protected.borrow();
-        self.image_cache
+        self.images.fetch_attempts.borrow_mut().remove(&url);
+        let protected = self.images.protected.borrow();
+        self.images
+            .cache
             .borrow_mut()
             .insert_protecting(url, state, &protected);
     }
 
     fn record_image_fetch_failure(&self, url: String) {
-        let protected = self.images_protected.borrow();
-        let mut cache = self.image_cache.borrow_mut();
+        let protected = self.images.protected.borrow();
+        let mut cache = self.images.cache.borrow_mut();
         if matches!(
             cache.peek(&url),
             Some(ImageState::Loaded(_) | ImageState::Video)
@@ -718,7 +719,7 @@ impl App {
             return;
         }
         {
-            let mut spent = self.image_fetch_attempts.borrow_mut();
+            let mut spent = self.images.fetch_attempts.borrow_mut();
             let attempts = spent.entry(url.clone()).or_insert(0);
             *attempts = attempts.saturating_add(1);
         }
@@ -929,7 +930,7 @@ impl App {
             bg_tasks.summary_resolved.extend(resolved);
         }
         if changed {
-            self.pr_version += 1;
+            self.versions.bump_prs();
         }
         changed
     }
@@ -1225,7 +1226,7 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
-        app.image_picker = Some(Some(Picker::from_fontsize((8, 16))));
+        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
         app
     }
 
@@ -1235,21 +1236,22 @@ mod tests {
     /// while the fetch is in flight.
     fn attempt_failed_fetch(app: &mut App, url: &str, evict: bool) -> bool {
         app.request_image_fetch(url);
-        let queued = !app.image_fetch_queue.borrow().is_empty();
-        app.image_fetch_queue.borrow_mut().clear();
+        let queued = !app.images.fetch_queue.borrow().is_empty();
+        app.images.fetch_queue.borrow_mut().clear();
         if queued {
             if evict {
-                app.image_cache
+                app.images
+                    .cache
                     .borrow_mut()
                     .set_limits_for_test(IMAGE_CACHE_MAX_BYTES, 16);
                 for index in 0..20 {
-                    app.image_cache.borrow_mut().insert(
+                    app.images.cache.borrow_mut().insert(
                         format!("https://example.com/other{index}.png"),
                         ImageState::Video,
                     );
                 }
             }
-            app.images_in_flight.borrow_mut().remove(url);
+            app.images.in_flight.borrow_mut().remove(url);
             app.record_image_fetch_failure(url.to_string());
         }
         app.tick_count += IMAGE_RETRY_TICKS;
@@ -1280,11 +1282,11 @@ mod tests {
 
         // Evicted later in the session, it starts over as a first load — which
         // is also what reserves the full slot for it in the conversation.
-        app.image_cache.borrow_mut().remove(url);
+        app.images.cache.borrow_mut().remove(url);
         app.request_image_fetch(url);
-        assert_eq!(app.image_fetch_queue.borrow().len(), 1);
+        assert_eq!(app.images.fetch_queue.borrow().len(), 1);
         assert!(matches!(
-            app.image_cache.borrow().peek(url),
+            app.images.cache.borrow().peek(url),
             Some(ImageState::Loading { attempts: 0 })
         ));
     }
@@ -1816,9 +1818,9 @@ mod tests {
         app.pull_requests = vec![pr.clone(), pr];
         app.screen = Screen::Review(1);
         assert_eq!(app.checks_refresh_indices(), vec![1]);
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         assert_eq!(app.checks_refresh_indices(), vec![1]);
-        app.ci_popup_open = false;
+        app.ci_popup.open = false;
         for state in [
             crate::types::ChecksState::Failure,
             crate::types::ChecksState::Success,
@@ -1842,7 +1844,7 @@ mod tests {
         pr.checks_state = crate::types::ChecksState::Pending;
         app.pull_requests = vec![pr];
         app.screen = Screen::Review(0);
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         app.loading = false;
         app.tick_count = 1000;
         let mut tasks = BgTasks {

@@ -96,7 +96,7 @@ impl App {
             return false;
         };
         pr.preserve_details_from(&details);
-        self.pr_version += 1;
+        self.versions.bump_prs();
         if !self.bg_refreshing {
             self.save_current_pr_cache();
         }
@@ -147,7 +147,7 @@ impl App {
             other => other,
         };
         self.record_pr_mutation(&removed_key, PrMutationChange::Removed);
-        self.pr_version += 1;
+        self.versions.bump_prs();
         self.marked_prs = self
             .pull_requests
             .iter()
@@ -192,23 +192,23 @@ impl App {
         self.review.cancel();
         self.clear_pending_prefix();
         self.close_markdown_preview();
-        self.image_viewer_url = None;
+        self.images.viewer_url = None;
         self.diff_search.clear_query();
         self.diff_search.match_idx = None;
         self.comment_editing = false;
         self.comment_target = CommentTarget::None;
         self.editing_pending_comment = None;
-        self.submit_popup = false;
+        self.submit_state.open = false;
         self.review_summary_open = false;
-        self.ci_popup_open = false;
-        self.comment_list_open = false;
+        self.ci_popup.open = false;
+        self.comment_list.open = false;
         self.reaction_selector_open = false;
-        self.url_selector_open = false;
-        self.url_selector_searching = false;
-        self.definition_selector_open = false;
-        self.reference_selector_open = false;
-        self.symbol_outline_open = false;
-        self.global_search_open = false;
+        self.code_nav.url_selector_open = false;
+        self.code_nav.url_selector_searching = false;
+        self.code_nav.definition_selector_open = false;
+        self.code_nav.reference_selector_open = false;
+        self.code_nav.symbol_outline_open = false;
+        self.code_nav.global_search_open = false;
         self.moved_comparison = None;
         self.commit_selector_open = false;
         self.line_commit_popup_open = false;
@@ -216,7 +216,7 @@ impl App {
         self.leave_review_confirm = None;
         self.close_draft_confirm();
         self.close_close_confirm();
-        self.merge_popup = false;
+        self.merge_state.open = false;
         self.diff_filter_popup = false;
         self.diff_filter_popup_index = 0;
         self.language_filter_popup = false;
@@ -235,7 +235,7 @@ impl App {
             .find(|pr| pr.owner == key.0 && pr.repo == key.1 && pr.number == key.2)
         {
             pr.draft = is_draft;
-            self.pr_version += 1;
+            self.versions.bump_prs();
             self.clamp_selection();
         }
         let label = if is_draft {
@@ -259,7 +259,7 @@ impl App {
             .find(|pr| pr.owner == key.0 && pr.repo == key.1 && pr.number == key.2)
         {
             pr.labels = labels;
-            self.pr_version += 1;
+            self.versions.bump_prs();
             self.clamp_selection();
         }
         self.flash_message = Some(("Labels updated".to_string(), self.tick_count + 25));
@@ -298,7 +298,7 @@ impl App {
                             self.record_pr_mutation(&key, PrMutationChange::AutoMerge(true));
                         }
                     }
-                    self.pr_version += 1;
+                    self.versions.bump_prs();
                 }
                 self.save_current_pr_cache();
                 return ("Auto Merge enabled!".to_string(), FLASH_TICKS);
@@ -348,7 +348,7 @@ impl App {
                             self.record_pr_mutation(&key, PrMutationChange::AutoMerge(false));
                         }
                     }
-                    self.pr_version += 1;
+                    self.versions.bump_prs();
                 }
                 self.save_current_pr_cache();
                 return ("Auto Merge disabled!".to_string(), FLASH_TICKS);
@@ -373,7 +373,7 @@ impl App {
         // reachable — so the flash has to apply the same rule or the two
         // contradict each other.
         let dependents_above = if matches!(
-            self.merge_method,
+            self.merge_state.method,
             crate::types::MergeMethod::Squash | crate::types::MergeMethod::Rebase
         ) {
             crate::types::stack_dependents_above_count(index, &self.pull_requests)
@@ -563,7 +563,7 @@ impl App {
         {
             self.selected_index = index;
         }
-        self.pr_version += 1;
+        self.versions.bump_prs();
         let mut inbox_changed = false;
         for pr in &self.pull_requests {
             if pr.state == crate::types::PrState::Open {
@@ -631,7 +631,7 @@ impl App {
         head_sha: String,
     ) {
         let current_fingerprints = local_file_fingerprints(&self.local_repo.root, &files);
-        let changed_files = if self.file_version == 0 {
+        let changed_files = if self.versions.files() == 0 {
             HashSet::new()
         } else {
             changed_local_file_paths(
@@ -669,7 +669,7 @@ impl App {
         };
         self.commit_diff_files = None;
         self.commit_moved_code = None;
-        self.file_version += 1;
+        self.versions.bump_files();
         for file in &mut self.diff_files {
             if old_viewed.contains(&file.path) {
                 file.viewed = true;
@@ -861,7 +861,7 @@ mod tests {
             repo: "repo".to_string(),
         });
         app.local_mode = true;
-        app.file_version = 1;
+        app.versions.bump_files();
         app.pull_requests = vec![local_pr()];
         app.diff_files = vec![
             DiffFile::from_patch("same.rs", "@@ -1,1 +1,1 @@\n-old\n+same", "modified"),
@@ -2074,7 +2074,7 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
-        app.merge_method = crate::types::MergeMethod::Merge;
+        app.merge_state.method = crate::types::MergeMethod::Merge;
         app.pull_requests = vec![stacked_pr(11, 100, 1), stacked_pr(12, 100, 2)];
 
         let (message, ticks) = app.handle_merge_success(super::run_tasks::MergeTaskResult {
@@ -2716,11 +2716,11 @@ mod tests {
         app.selected_index = 0;
         app.review.reviewing = true;
         app.comment_editing = true;
-        app.submit_popup = true;
+        app.submit_state.open = true;
         app.review_summary_open = true;
-        app.ci_popup_open = true;
-        app.url_selector_open = true;
-        app.url_selector_searching = true;
+        app.ci_popup.open = true;
+        app.code_nav.url_selector_open = true;
+        app.code_nav.url_selector_searching = true;
         app.leave_review_confirm = Some(LeaveReview::Screen);
 
         app.handle_pr_list_refresh_result(numbered_prs(&[2]));
@@ -2728,11 +2728,11 @@ mod tests {
         assert!(matches!(app.screen, Screen::List));
         assert!(!app.review.reviewing);
         assert!(!app.comment_editing);
-        assert!(!app.submit_popup);
+        assert!(!app.submit_state.open);
         assert!(!app.review_summary_open);
-        assert!(!app.ci_popup_open);
-        assert!(!app.url_selector_open);
-        assert!(!app.url_selector_searching);
+        assert!(!app.ci_popup.open);
+        assert!(!app.code_nav.url_selector_open);
+        assert!(!app.code_nav.url_selector_searching);
         assert!(app.leave_review_confirm.is_none());
         assert_eq!(app.active_overlay(), None);
     }

@@ -28,7 +28,7 @@ impl App {
     pub fn merge_popup_has_stack_toggle(&self) -> bool {
         !self.merge_posts_comment()
             && matches!(
-                self.merge_popup_mode,
+                self.merge_state.mode,
                 Some(MergePopupMode::Single {
                     stack_top: Some(_),
                     ..
@@ -53,7 +53,7 @@ impl App {
             }
         };
 
-        match &self.merge_popup_mode {
+        match &self.merge_state.mode {
             Some(MergePopupMode::Single {
                 pr,
                 stack_top,
@@ -202,7 +202,7 @@ impl App {
         if self.merge_posts_comment() {
             return " Comment ".to_string();
         }
-        let base = match &self.merge_popup_mode {
+        let base = match &self.merge_state.mode {
             Some(MergePopupMode::Single {
                 merge_stack: true, ..
             }) => "Merge Stack".to_string(),
@@ -234,7 +234,7 @@ impl App {
             stack_top: Some(top),
             merge_stack,
             ..
-        }) = &self.merge_popup_mode
+        }) = &self.merge_state.mode
         else {
             return None;
         };
@@ -286,7 +286,10 @@ impl App {
 
         // A true merge commit keeps this PR's commits reachable from the base
         // branch, so only the history-rewriting methods strand the PRs above.
-        if matches!(self.merge_method, MergeMethod::Squash | MergeMethod::Rebase) {
+        if matches!(
+            self.merge_state.method,
+            MergeMethod::Squash | MergeMethod::Rebase
+        ) {
             let above = crate::types::stack_dependents_above_count(target, &self.pull_requests);
             if above > 0 {
                 warnings.push(if pr.stack_number.is_some() {
@@ -306,7 +309,7 @@ impl App {
     /// Warning lines for the merge popup when the target PR sits in a stack:
     /// what merges along with it (below) and what gets stranded (above).
     pub fn merge_stack_warnings(&self) -> Vec<String> {
-        match &self.merge_popup_mode {
+        match &self.merge_state.mode {
             Some(MergePopupMode::Single {
                 pr,
                 stack_top,
@@ -351,7 +354,10 @@ impl App {
                     };
                     summary_items.push(item);
 
-                    if matches!(self.merge_method, MergeMethod::Squash | MergeMethod::Rebase) {
+                    if matches!(
+                        self.merge_state.method,
+                        MergeMethod::Squash | MergeMethod::Rebase
+                    ) {
                         let above =
                             crate::types::stack_dependents_above_count(idx, &self.pull_requests);
                         if above > 0 {
@@ -531,17 +537,18 @@ impl App {
     }
 
     pub(crate) fn image_picker_ref(&self) -> Option<&ratatui_image::picker::Picker> {
-        self.image_picker
+        self.images
+            .picker
             .as_ref()
             .and_then(|picker| picker.as_ref())
     }
 
     pub(crate) fn image_viewer_url(&self) -> Option<&str> {
-        self.image_viewer_url.as_deref()
+        self.images.viewer_url.as_deref()
     }
 
     pub(crate) fn image_cache(&self) -> &RefCell<ImageCache> {
-        &self.image_cache
+        &self.images.cache
     }
 
     pub(crate) fn snippet_cache(&self) -> &RefCell<LruCache<String, SnippetState>> {
@@ -555,11 +562,12 @@ impl App {
 
     pub(crate) fn is_content_loading(&self) -> bool {
         let image_loading = self
-            .image_cache
+            .images
+            .cache
             .borrow_mut()
             .iter_mut()
             .any(|(_, state)| matches!(state, ImageState::Loading { .. }))
-            || !self.images_in_flight.borrow().is_empty();
+            || !self.images.in_flight.borrow().is_empty();
         let snippet_loading = self
             .snippet_cache
             .borrow_mut()
@@ -567,24 +575,25 @@ impl App {
             .any(|(_, state)| matches!(state, SnippetState::Loading))
             || !self.snippet_fetch_queue.borrow().is_empty();
         let ci_log_loading = self
-            .ci_log_cache
+            .ci_popup
+            .log_cache
             .borrow_mut()
             .iter_mut()
             .any(|(_, state)| matches!(state, CiLogState::Loading))
-            || !self.ci_log_fetch_queue.borrow().is_empty();
+            || !self.ci_popup.log_fetch_queue.borrow().is_empty();
 
         image_loading || snippet_loading || ci_log_loading
     }
 
     pub fn comments_version(&self) -> usize {
-        self.comments_version
+        self.versions.comments()
     }
 
     pub fn render_cache(&self) -> &RefCell<RenderCache> {
         self.render_cache.borrow_mut().set_current(
             self.diff_file_index,
-            self.file_version,
-            self.comments_version,
+            self.versions.files(),
+            self.versions.comments(),
         );
         &self.render_cache
     }
@@ -732,7 +741,7 @@ impl App {
             let key = self.session_user_colors_key.borrow();
             if let Some((cached_visible, cached_version)) = key.as_ref()
                 && Rc::ptr_eq(cached_visible, visible)
-                && *cached_version == self.pr_version
+                && *cached_version == self.versions.prs()
             {
                 return;
             }
@@ -749,7 +758,8 @@ impl App {
                 }
             }
         }
-        *self.session_user_colors_key.borrow_mut() = Some((Rc::clone(visible), self.pr_version));
+        *self.session_user_colors_key.borrow_mut() =
+            Some((Rc::clone(visible), self.versions.prs()));
     }
 
     pub(crate) fn session_user_colors(&self) -> std::cell::Ref<'_, HashMap<String, Color>> {
@@ -1022,7 +1032,7 @@ mod tests {
             ],
             0,
         );
-        app.merge_method = MergeMethod::Squash;
+        app.merge_state.method = MergeMethod::Squash;
         assert_eq!(
             app.merge_stack_warnings(),
             vec!["2 PR(s) stacked on this one will need `gh stack sync` after merge".to_string()]
@@ -1036,7 +1046,7 @@ mod tests {
         let mut bottom = stacked_pr(11, 100, 1);
         bottom.stack_size = Some(3);
         let mut app = warnings_test_app(vec![bottom], 0);
-        app.merge_method = MergeMethod::Squash;
+        app.merge_state.method = MergeMethod::Squash;
         assert_eq!(
             app.merge_stack_warnings(),
             vec!["2 PR(s) stacked on this one will need `gh stack sync` after merge".to_string()]
@@ -1053,7 +1063,7 @@ mod tests {
             ],
             1,
         );
-        app.merge_method = MergeMethod::Squash;
+        app.merge_state.method = MergeMethod::Squash;
         assert_eq!(
             app.merge_stack_warnings(),
             vec![
@@ -1066,7 +1076,7 @@ mod tests {
     #[test]
     fn merge_stack_warnings_warns_above_for_rebase_method_too() {
         let mut app = warnings_test_app(vec![stacked_pr(11, 100, 1), stacked_pr(12, 100, 2)], 0);
-        app.merge_method = MergeMethod::Rebase;
+        app.merge_state.method = MergeMethod::Rebase;
         assert_eq!(
             app.merge_stack_warnings(),
             vec!["1 PR(s) stacked on this one will need `gh stack sync` after merge".to_string()]
@@ -1078,7 +1088,7 @@ mod tests {
     #[test]
     fn merge_stack_warnings_keeps_the_below_warning_for_merge_commits() {
         let mut app = warnings_test_app(vec![stacked_pr(12, 100, 2), stacked_pr(11, 100, 1)], 0);
-        app.merge_method = MergeMethod::Merge;
+        app.merge_state.method = MergeMethod::Merge;
         assert_eq!(
             app.merge_stack_warnings(),
             vec!["Merges 2 PRs down to the stack base".to_string()]
@@ -1097,7 +1107,7 @@ mod tests {
             ],
             0,
         );
-        app.merge_method = MergeMethod::Merge;
+        app.merge_state.method = MergeMethod::Merge;
         assert_eq!(app.merge_stack_warnings(), Vec::<String>::new());
     }
 
@@ -1426,7 +1436,8 @@ mod tests {
         let app = make_app();
         assert!(!app.is_content_loading());
 
-        app.image_cache
+        app.images
+            .cache
             .borrow_mut()
             .insert("image".to_string(), ImageState::Loading { attempts: 0 });
         assert!(app.is_content_loading());
@@ -1438,7 +1449,8 @@ mod tests {
         assert!(app.is_content_loading());
 
         let app = make_app();
-        app.ci_log_cache
+        app.ci_popup
+            .log_cache
             .borrow_mut()
             .insert("log".to_string(), CiLogState::Loading);
         assert!(app.is_content_loading());

@@ -94,7 +94,7 @@ impl App {
                         self.pr_list_scope = crate::types::PrListScope::Mine;
                         self.pr_list_fetched_at = fetched_at;
                         self.marked_prs.clear();
-                        self.pr_version = self.pr_version.wrapping_add(1);
+                        self.versions.bump_prs();
                     } else if self.pr_list_scope != crate::types::PrListScope::Mine
                         && !self.pull_requests.is_empty()
                     {
@@ -119,7 +119,7 @@ impl App {
                         self.pr_list_scope = scope;
                         self.pr_list_fetched_at = fetched_at;
                         self.marked_prs.clear();
-                        self.pr_version = self.pr_version.wrapping_add(1);
+                        self.versions.bump_prs();
                     } else if self.pr_list_scope == crate::types::PrListScope::Mine
                         && !self.pull_requests.is_empty()
                     {
@@ -128,7 +128,7 @@ impl App {
                             self.pr_list_fetched_at,
                         ));
                         self.marked_prs.clear();
-                        self.pr_version = self.pr_version.wrapping_add(1);
+                        self.versions.bump_prs();
                     }
                 }
                 self.clamp_selection();

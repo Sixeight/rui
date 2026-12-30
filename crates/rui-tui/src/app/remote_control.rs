@@ -389,7 +389,7 @@ impl App {
             self.inbox_store.acknowledge(pr);
         }
         self.inbox_store.save();
-        self.pr_version = self.pr_version.wrapping_add(1);
+        self.versions.bump_prs();
         self.flash_message = Some(("Marked as seen".to_string(), self.tick_count + 25));
         Ok(format!("Marked {} as seen", pr_list_text(numbers)))
     }
@@ -843,7 +843,7 @@ impl App {
         self.review.start();
         let id = self.review.add_pending_comment(comment);
         self.agent_draft_ids.insert(id);
-        self.comments_version += 1;
+        self.versions.bump_comments();
         self.flash_message = Some((
             format!("Agent drafted a comment on {place}"),
             self.tick_count + NOTIFY_TICKS,
@@ -869,7 +869,7 @@ impl App {
         })?;
         comment.body = body;
         let place = draft_place(comment);
-        self.comments_version += 1;
+        self.versions.bump_comments();
         self.flash_message = Some((
             format!("Agent updated a draft comment on {place}"),
             self.tick_count + NOTIFY_TICKS,
@@ -887,7 +887,7 @@ impl App {
         };
         self.agent_draft_ids.remove(&draft_id);
         let place = draft_place(&comment);
-        self.comments_version += 1;
+        self.versions.bump_comments();
         self.flash_message = Some((
             format!("Agent deleted a draft comment on {place}"),
             self.tick_count + NOTIFY_TICKS,
@@ -1083,13 +1083,13 @@ mod tests {
     fn set_muted_converges_and_persists_like_the_e_key() {
         let mut fixture = fixture("mute");
         let app = &mut fixture.app;
-        let version = app.pr_version;
+        let version = app.versions.prs();
         let mute = |pr, muted| RemoteCommand::SetMuted { pr, muted };
 
         assert_eq!(apply(app, mute(2, true)), done("Muted #2"));
         assert!(app.muted_prs.contains(&2));
         assert_eq!(app.flash_message.as_ref().unwrap().0, "Muted");
-        assert_ne!(app.pr_version, version);
+        assert_ne!(app.versions.prs(), version);
         assert_eq!(
             github::client::load_muted_prs("owner", &fixture.repo),
             HashSet::from([2])
@@ -1118,7 +1118,7 @@ mod tests {
         let mut fixture = fixture("move");
         let app = &mut fixture.app;
         app.marked_prs = HashSet::from([0]);
-        let version = app.pr_version;
+        let version = app.versions.prs();
 
         assert_eq!(
             apply(
@@ -1134,7 +1134,7 @@ mod tests {
         assert_eq!(app.pr_groups.group_of(2), Some("Devices"));
         assert_eq!(app.flash_message.as_ref().unwrap().0, "Moved to Devices");
         assert_eq!(app.marked_prs, HashSet::from([0]));
-        assert_ne!(app.pr_version, version);
+        assert_ne!(app.versions.prs(), version);
         assert_eq!(
             github::client::load_pr_groups("owner", &fixture.repo).group_of(2),
             Some("Devices")
@@ -1315,7 +1315,7 @@ mod tests {
             app.inbox_store.observe(pr);
             pr.comment_count += 1;
         }
-        let version = app.pr_version;
+        let version = app.versions.prs();
         let mark_seen = |prs: Vec<u64>| RemoteCommand::MarkSeen { prs };
 
         for _ in 0..2 {
@@ -1327,7 +1327,7 @@ mod tests {
         assert!(app.inbox_store.changes(&app.pull_requests[0]).is_empty());
         assert!(app.inbox_store.changes(&app.pull_requests[1]).is_empty());
         assert_eq!(app.flash_message.as_ref().unwrap().0, "Marked as seen");
-        assert_ne!(app.pr_version, version);
+        assert_ne!(app.versions.prs(), version);
         assert!(!app.inbox_store.changes(&app.pull_requests[2]).is_empty());
         let list = listed(apply(app, RemoteCommand::ListPrs { section: None }));
         assert!(list.status.pull_requests[0].unseen_changes.is_empty());
@@ -1366,7 +1366,7 @@ mod tests {
         let app = &mut fixture.app;
         app.pr_groups.assign(1, Some("Devices")).unwrap();
         app.focused_pr_group = Some("Devices".into());
-        let version = app.pr_version;
+        let version = app.versions.prs();
 
         assert_eq!(
             apply(
@@ -1381,7 +1381,7 @@ mod tests {
         assert_eq!(app.pr_groups.group_of(1), Some("Device management"));
         assert_eq!(app.focused_pr_group.as_deref(), Some("Device management"));
         assert!(row_selected(app));
-        assert_ne!(app.pr_version, version);
+        assert_ne!(app.versions.prs(), version);
         assert_eq!(
             github::client::load_pr_groups("owner", &fixture.repo).group_of(1),
             Some("Device management")
@@ -1664,9 +1664,9 @@ mod tests {
             reason
         };
 
-        app.help_open = true;
+        app.help.open = true;
         assert!(blocked(app).contains("popup"));
-        app.help_open = false;
+        app.help.open = false;
         app.search.editing = true;
         assert!(blocked(app).contains("typing"));
         app.search.editing = false;
@@ -1788,7 +1788,7 @@ mod tests {
         let mut fixture = fixture("draft");
         let app = &mut fixture.app;
         reviewing_files(app);
-        let version = app.comments_version;
+        let version = app.versions.comments();
 
         assert_eq!(
             apply(app, draft("src/b.rs", Some(12), Some(10))),
@@ -1797,7 +1797,7 @@ mod tests {
             )
         );
         assert!(app.review.reviewing);
-        assert_ne!(app.comments_version, version);
+        assert_ne!(app.versions.comments(), version);
         assert_eq!(
             app.review.pending_comments,
             [crate::types::PendingReviewComment {
@@ -2091,12 +2091,12 @@ mod tests {
         apply(app, draft("src/a.rs", None, None));
         apply(app, draft("src/b.rs", Some(12), None));
 
-        let version = app.comments_version;
+        let version = app.versions.comments();
         assert_eq!(
             apply(app, delete(1)),
             done("Deleted draft 1 on src/b.rs:11")
         );
-        assert_ne!(app.comments_version, version);
+        assert_ne!(app.versions.comments(), version);
         assert!(
             app.flash_message
                 .as_ref()
@@ -2105,12 +2105,12 @@ mod tests {
                 .contains("src/b.rs:11")
         );
 
-        let version = app.comments_version;
+        let version = app.versions.comments();
         assert_eq!(
             apply(app, update(3, "Rewritten")),
             done("Updated draft 3 on src/b.rs:12; the user submits it from rui's review")
         );
-        assert_ne!(app.comments_version, version);
+        assert_ne!(app.versions.comments(), version);
         assert_eq!(
             pending_bodies(app),
             [
@@ -2131,14 +2131,14 @@ mod tests {
         reviewing_files(app);
         apply(app, draft("src/a.rs", None, None));
         apply(app, delete(1));
-        let version = app.comments_version;
+        let version = app.versions.comments();
         app.flash_message = None;
 
         assert_eq!(
             apply(app, delete(1)),
             done("No pending draft 1; nothing to delete")
         );
-        assert_eq!(app.comments_version, version);
+        assert_eq!(app.versions.comments(), version);
         assert!(app.flash_message.is_none());
         assert!(rejected(apply(app, update(1, "x"))).contains("review_threads"));
         apply(app, draft("src/a.rs", None, None));
@@ -2715,12 +2715,12 @@ mod tests {
         let mut fixture = fixture("view-busy");
         let app = &mut fixture.app;
         viewing_diff(app);
-        app.help_open = true;
+        app.help.open = true;
         app.search.editing = true;
         app.pending_action = Some(PendingAction::RefreshPrList);
 
         assert_eq!(review_view(app).pr, 1);
-        assert!(app.help_open && app.search.editing);
+        assert!(app.help.open && app.search.editing);
         assert!(matches!(app.screen, Screen::Review(0)));
         assert!(matches!(
             app.pending_action,

@@ -153,7 +153,7 @@ impl App {
             return self.handle_leave_review_confirm_key(key);
         }
 
-        if self.task_log_open {
+        if self.task_log.open {
             return self.handle_task_log_key(key);
         }
         if self.agent_messages_open {
@@ -817,11 +817,11 @@ mod tests {
             "@@ -1,1 +1,2 @@\n fn helper() {}\n+    helper();",
             "modified",
         )];
-        app.definition_selector_items = vec![
+        app.code_nav.definition_selector_items = vec![
             definition_candidate("src/lib.rs", 0),
             definition_candidate("src/other.rs", 0),
         ];
-        app.definition_selector_open = true;
+        app.code_nav.definition_selector_open = true;
 
         let backend = TestBackend::new(120, 40);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -856,8 +856,8 @@ mod tests {
             "@@ -1,1 +1,2 @@\n fn helper() {}\n+    helper();",
             "modified",
         )];
-        app.definition_selector_items = vec![definition_candidate("src/lib.rs", 0)];
-        app.definition_selector_open = true;
+        app.code_nav.definition_selector_items = vec![definition_candidate("src/lib.rs", 0)];
+        app.code_nav.definition_selector_open = true;
 
         let mut terminal = Terminal::new(TestBackend::new(8, 6)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -885,11 +885,11 @@ mod tests {
             "@@ -1,1 +1,2 @@\n fn helper() {}\n+    helper();",
             "modified",
         )];
-        app.reference_selector_items = vec![
+        app.code_nav.reference_selector_items = vec![
             reference_candidate("src/lib.rs", 0),
             reference_candidate("src/other.rs", 0),
         ];
-        app.reference_selector_open = true;
+        app.code_nav.reference_selector_open = true;
 
         let backend = TestBackend::new(120, 40);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -924,8 +924,8 @@ mod tests {
             "@@ -1,1 +1,2 @@\n fn helper() {}\n+    helper();",
             "modified",
         )];
-        app.reference_selector_items = vec![reference_candidate("src/lib.rs", 0)];
-        app.reference_selector_open = true;
+        app.code_nav.reference_selector_items = vec![reference_candidate("src/lib.rs", 0)];
+        app.code_nav.reference_selector_open = true;
 
         let mut terminal = Terminal::new(TestBackend::new(8, 6)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -937,7 +937,7 @@ mod tests {
         app.loading = false;
         app.diff_loading = false;
         app.diff_files = vec![DiffFile::from_status("src/lib.rs", "modified")];
-        app.symbol_outline_items = vec![crate::definition::SymbolOutline {
+        app.code_nav.symbol_outline_items = vec![crate::definition::SymbolOutline {
             file_index: 0,
             diff_idx: 1,
             new_line: 8,
@@ -946,7 +946,7 @@ mod tests {
             signature: "fn helper(value: u8) -> u8".to_string(),
             fan_in: 3,
         }];
-        app.symbol_outline_open = true;
+        app.code_nav.symbol_outline_open = true;
 
         let backend = TestBackend::new(120, 40);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -1008,7 +1008,7 @@ mod tests {
         app.loading = false;
         app.diff_loading = false;
         app.diff_files = vec![DiffFile::from_status("src/lib.rs", "modified")];
-        app.symbol_outline_items = vec![crate::definition::SymbolOutline {
+        app.code_nav.symbol_outline_items = vec![crate::definition::SymbolOutline {
             file_index: 0,
             diff_idx: 1,
             new_line: 8,
@@ -1017,7 +1017,7 @@ mod tests {
             signature: "fn helper()".to_string(),
             fan_in: 0,
         }];
-        app.symbol_outline_open = true;
+        app.code_nav.symbol_outline_open = true;
 
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
         let search_row_visible = |terminal: &Terminal<TestBackend>| {
@@ -1035,7 +1035,7 @@ mod tests {
             "search input row should be hidden outside search mode"
         );
 
-        app.symbol_outline_search.start_editing();
+        app.code_nav.symbol_outline_search.start_editing();
         terminal.draw(|frame| app.draw(frame)).unwrap();
 
         assert!(
@@ -1083,7 +1083,7 @@ mod tests {
             DiffFile::from_status("src/a.rs", "modified"),
             DiffFile::from_status("src/b.rs", "modified"),
         ];
-        app.symbol_outline_items = vec![
+        app.code_nav.symbol_outline_items = vec![
             crate::definition::SymbolOutline {
                 file_index: 0,
                 diff_idx: 1,
@@ -1103,7 +1103,7 @@ mod tests {
                 fan_in: 0,
             },
         ];
-        app.symbol_outline_open = true;
+        app.code_nav.symbol_outline_open = true;
 
         let backend = TestBackend::new(120, 40);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -1168,7 +1168,7 @@ mod tests {
         app.diff_files = (0..8)
             .map(|i| DiffFile::from_status(&format!("src/module_{i}/handler.rs"), "modified"))
             .collect();
-        app.symbol_outline_items = (0..8)
+        app.code_nav.symbol_outline_items = (0..8)
             .flat_map(|i| {
                 (0..5).map(move |j| crate::definition::SymbolOutline {
                     file_index: i,
@@ -1181,7 +1181,7 @@ mod tests {
                 })
             })
             .collect();
-        app.symbol_outline_open = true;
+        app.code_nav.symbol_outline_open = true;
 
         let backend = TestBackend::new(120, 28);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -1205,7 +1205,7 @@ mod tests {
             inside_popup.len()
         );
 
-        app.symbol_outline_index = app.symbol_outline_items.len() - 1;
+        app.code_nav.symbol_outline_index = app.code_nav.symbol_outline_items.len() - 1;
         terminal.draw(|frame| app.draw(frame)).unwrap();
         let mut rendered = String::new();
         for y in 0..28 {
@@ -1228,7 +1228,7 @@ mod tests {
             "web/app/portal-web/src/app/(private)/(catalog)/catalog/items/detail/_components/ItemStatusSection.tsx",
             "modified",
         )];
-        app.symbol_outline_items = vec![crate::definition::SymbolOutline {
+        app.code_nav.symbol_outline_items = vec![crate::definition::SymbolOutline {
             file_index: 0,
             diff_idx: 1,
             new_line: 2,
@@ -1237,7 +1237,7 @@ mod tests {
             signature: "const itemTitleStyle = css({".to_string(),
             fan_in: 0,
         }];
-        app.symbol_outline_open = true;
+        app.code_nav.symbol_outline_open = true;
 
         let backend = TestBackend::new(220, 40);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -1304,7 +1304,7 @@ mod tests {
         let mut app = review_test_app();
         app.loading = false;
         app.diff_loading = false;
-        app.symbol_outline_items = vec![crate::definition::SymbolOutline {
+        app.code_nav.symbol_outline_items = vec![crate::definition::SymbolOutline {
             file_index: 0,
             diff_idx: 1,
             new_line: 1,
@@ -1313,7 +1313,7 @@ mod tests {
             signature: "fn helper()".to_string(),
             fan_in: 0,
         }];
-        app.symbol_outline_open = true;
+        app.code_nav.symbol_outline_open = true;
 
         let mut terminal = Terminal::new(TestBackend::new(8, 6)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -1620,11 +1620,11 @@ mod tests {
         app.clear_error_message();
         app.set_error_message("second error".to_string());
         app.clear_error_message();
-        app.help_open = true;
+        app.help.open = true;
 
         app.handle_key(KeyEvent::new(KeyCode::Char('E'), KeyModifiers::SHIFT));
 
-        assert!(!app.help_open);
+        assert!(!app.help.open);
         assert_eq!(
             app.error_message(),
             Some("[1] second error\n\n[2] first error")
@@ -1637,7 +1637,7 @@ mod tests {
 
         app.set_error_flash_message("checkout failed".to_string());
         app.flash_message = None;
-        app.help_open = true;
+        app.help.open = true;
         app.handle_key(KeyEvent::new(KeyCode::Char('E'), KeyModifiers::SHIFT));
 
         assert_eq!(app.error_message(), Some("[1] checkout failed"));
@@ -1649,7 +1649,7 @@ mod tests {
         app.set_error_message("same error".to_string());
         app.set_error_message("same error".to_string());
         app.clear_error_message();
-        app.help_open = true;
+        app.help.open = true;
 
         app.handle_key(KeyEvent::new(KeyCode::Char('E'), KeyModifiers::SHIFT));
 
@@ -1684,7 +1684,7 @@ mod tests {
         app.set_error_message("different error".to_string());
         app.set_error_message("repeated error".to_string());
         app.clear_error_message();
-        app.help_open = true;
+        app.help.open = true;
 
         app.handle_key(KeyEvent::new(KeyCode::Char('E'), KeyModifiers::SHIFT));
 
@@ -1697,25 +1697,25 @@ mod tests {
     #[test]
     fn lowercase_e_still_starts_help_search() {
         let mut app = review_test_app();
-        app.help_open = true;
+        app.help.open = true;
 
         app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
 
-        assert!(app.help_open);
-        assert!(app.help_search_editing);
-        assert_eq!(app.help_query, "e");
+        assert!(app.help.open);
+        assert!(app.help.search_editing);
+        assert_eq!(app.help.query, "e");
     }
 
     #[test]
     fn uppercase_e_is_search_text_while_help_search_is_editing() {
         let mut app = review_test_app();
-        app.help_open = true;
-        app.help_search_editing = true;
+        app.help.open = true;
+        app.help.search_editing = true;
 
         app.handle_key(KeyEvent::new(KeyCode::Char('E'), KeyModifiers::SHIFT));
 
-        assert!(app.help_open);
-        assert_eq!(app.help_query, "E");
+        assert!(app.help.open);
+        assert_eq!(app.help.query, "E");
         assert!(app.error_message().is_none());
     }
 
@@ -1735,7 +1735,7 @@ mod tests {
     fn help_opens_an_empty_error_log() {
         let mut app = review_test_app();
         app.flash_message = Some(("Reloaded".to_string(), app.tick_count + 25));
-        app.help_open = true;
+        app.help.open = true;
 
         app.handle_key(KeyEvent::new(KeyCode::Char('E'), KeyModifiers::SHIFT));
 
@@ -1749,7 +1749,7 @@ mod tests {
 
         app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
 
-        assert!(app.help_open);
+        assert!(app.help.open);
     }
 
     #[test]
@@ -1766,8 +1766,8 @@ mod tests {
     #[test]
     fn uppercase_q_does_not_quit_while_a_text_input_is_open() {
         for open in [
-            |app: &mut App| app.submit_popup = true,
-            |app: &mut App| app.merge_popup = true,
+            |app: &mut App| app.submit_state.open = true,
+            |app: &mut App| app.merge_state.open = true,
             |app: &mut App| app.url_input_popup = true,
         ] {
             let mut app = review_test_app();
@@ -1782,8 +1782,8 @@ mod tests {
     #[test]
     fn ctrl_c_does_not_quit_while_a_text_input_is_open() {
         for open in [
-            |app: &mut App| app.submit_popup = true,
-            |app: &mut App| app.merge_popup = true,
+            |app: &mut App| app.submit_state.open = true,
+            |app: &mut App| app.merge_state.open = true,
             |app: &mut App| app.url_input_popup = true,
         ] {
             let mut app = review_test_app();
@@ -1800,8 +1800,8 @@ mod tests {
     #[test]
     fn question_mark_does_not_open_help_while_a_text_input_is_open() {
         for open in [
-            |app: &mut App| app.submit_popup = true,
-            |app: &mut App| app.merge_popup = true,
+            |app: &mut App| app.submit_state.open = true,
+            |app: &mut App| app.merge_state.open = true,
             |app: &mut App| app.url_input_popup = true,
         ] {
             let mut app = review_test_app();
@@ -1809,7 +1809,7 @@ mod tests {
 
             app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
 
-            assert!(!app.help_open, "a text input let ? open the help overlay");
+            assert!(!app.help.open, "a text input let ? open the help overlay");
         }
     }
 
@@ -1850,21 +1850,21 @@ mod tests {
     #[test]
     fn task_log_scroll_leaves_follow_and_g_returns_to_the_tail() {
         let mut app = review_test_app();
-        app.task_log_open = true;
-        app.task_log_follow = true;
-        app.task_log_max_scroll.set(7);
-        app.task_log_viewport.set(4);
+        app.task_log.open = true;
+        app.task_log.follow = true;
+        app.task_log.max_scroll.set(7);
+        app.task_log.viewport.set(4);
 
         app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
 
         assert!(!app.task_log_follow());
-        assert_eq!(app.task_log_scroll, 6);
+        assert_eq!(app.task_log.scroll, 6);
 
         app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
 
         assert!(!app.task_log_follow());
-        assert_eq!(app.task_log_scroll, 0);
+        assert_eq!(app.task_log.scroll, 0);
 
         app.handle_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT));
 
@@ -1883,21 +1883,21 @@ mod tests {
             PullRequest::for_test("owner", "repo", 2),
         ];
         app.loading = false;
-        app.task_log_open = true;
-        app.task_log_follow = false;
-        app.task_log_max_scroll.set(4);
+        app.task_log.open = true;
+        app.task_log.follow = false;
+        app.task_log.max_scroll.set(4);
 
         app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
 
         assert_eq!(app.selected_index, 0);
         assert!(!app.task_log_follow());
-        assert_eq!(app.task_log_scroll, 1);
+        assert_eq!(app.task_log.scroll, 1);
     }
 
     #[test]
     fn task_log_stays_closed_while_the_ci_popup_owns_l() {
         let mut app = review_test_app();
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         app.pull_requests[0]
             .check_runs
             .push(crate::types::CheckRun {
@@ -1914,7 +1914,7 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
 
         assert!(!app.task_log_open());
-        assert!(app.ci_popup_open);
+        assert!(app.ci_popup.open);
     }
 
     #[test]

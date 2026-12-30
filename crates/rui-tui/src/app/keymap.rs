@@ -2561,9 +2561,9 @@ impl App {
     pub(crate) fn visible_help_command_entries(&self) -> Vec<HelpEntry> {
         let context = self.keymap_context();
         let categories = self.available_help_categories();
-        let tokens = help_query_tokens(&self.help_query);
+        let tokens = help_query_tokens(&self.help.query);
         let filtering = !tokens.is_empty();
-        let active_tab = self.help_tab.min(categories.len());
+        let active_tab = self.help.tab.min(categories.len());
         let selected_category = active_tab
             .checked_sub(1)
             .and_then(|idx| categories.get(idx).copied());
@@ -2723,11 +2723,11 @@ impl App {
     pub(crate) fn active_overlay(&self) -> Option<OverlayState> {
         if self.leave_review_confirm == Some(LeaveReview::App) {
             Some(OverlayState::LeaveReviewConfirm)
-        } else if self.task_log_open {
+        } else if self.task_log.open {
             Some(OverlayState::TaskLog)
         } else if self.agent_messages_open {
             Some(OverlayState::AgentMessages)
-        } else if self.help_open {
+        } else if self.help.open {
             Some(OverlayState::Help)
         } else if self.moved_comparison.is_some() {
             Some(OverlayState::MovedComparison)
@@ -2739,21 +2739,21 @@ impl App {
             Some(OverlayState::Sections)
         } else if self.fetch_remote_popup.is_some() {
             Some(OverlayState::FetchRemote)
-        } else if self.url_selector_open {
+        } else if self.code_nav.url_selector_open {
             Some(OverlayState::UrlSelector)
         } else if self.reaction_selector_open {
             Some(OverlayState::ReactionSelector)
-        } else if self.comment_list_open {
+        } else if self.comment_list.open {
             Some(OverlayState::CommentList)
-        } else if self.ci_popup_open {
+        } else if self.ci_popup.open {
             Some(OverlayState::CiPopup)
-        } else if self.definition_selector_open {
+        } else if self.code_nav.definition_selector_open {
             Some(OverlayState::DefinitionSelector)
-        } else if self.reference_selector_open {
+        } else if self.code_nav.reference_selector_open {
             Some(OverlayState::ReferenceSelector)
-        } else if self.symbol_outline_open {
+        } else if self.code_nav.symbol_outline_open {
             Some(OverlayState::SymbolOutline)
-        } else if self.global_search_open {
+        } else if self.code_nav.global_search_open {
             Some(OverlayState::GlobalSearch)
         } else if self.comment_editing {
             Some(OverlayState::CommentEditing)
@@ -2769,9 +2769,9 @@ impl App {
             Some(OverlayState::LeaveReviewConfirm)
         } else if self.rerequest_confirm {
             Some(OverlayState::RerequestConfirm)
-        } else if self.merge_popup {
+        } else if self.merge_state.open {
             Some(OverlayState::MergePopup)
-        } else if self.submit_popup {
+        } else if self.submit_state.open {
             Some(OverlayState::SubmitPopup)
         } else if self.commit_selector_open {
             Some(OverlayState::CommitSelector)

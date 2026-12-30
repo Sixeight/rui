@@ -125,7 +125,7 @@ impl App {
             self.focused_dir = Some(dir);
             self.pr_panel_view = PrPanelView::None;
         }
-        self.collapsed_version += 1;
+        self.versions.bump_collapsed();
     }
 
     fn fold_all_directories(&mut self, collapse: bool) {
@@ -153,7 +153,7 @@ impl App {
             self.collapsed_dirs.clear();
             self.focused_dir = None;
         }
-        self.collapsed_version += 1;
+        self.versions.bump_collapsed();
     }
 
     pub(super) fn handle_review_pending_f_key(&mut self, key: KeyEvent) -> bool {
@@ -213,22 +213,22 @@ impl App {
             KeyCode::Char('c') => {
                 crate::telemetry::record_action("toggle_line_comments");
                 self.show_line_comments = !self.show_line_comments;
-                self.comments_version += 1;
+                self.versions.bump_comments();
             }
             KeyCode::Char('r') => {
                 crate::telemetry::record_action("toggle_resolved_comments");
                 self.hide_resolved_comments = !self.hide_resolved_comments;
-                self.comments_version += 1;
+                self.versions.bump_comments();
             }
             KeyCode::Char('w') => {
                 crate::telemetry::record_action("toggle_ignore_whitespace");
                 self.diff_ignore_whitespace = !self.diff_ignore_whitespace;
-                self.comments_version += 1;
+                self.versions.bump_comments();
             }
             KeyCode::Char('W') => {
                 crate::telemetry::record_action("toggle_visible_whitespace");
                 self.show_whitespace = !self.show_whitespace;
-                self.comments_version += 1;
+                self.versions.bump_comments();
             }
             KeyCode::Char('p') => {
                 crate::telemetry::record_action("toggle_diff_view_mode");
@@ -684,7 +684,7 @@ impl App {
                             });
                         }
                         self.density_fold_expanded.insert((file_index, run_start));
-                        self.comments_version += 1;
+                        self.versions.bump_comments();
                     } else if let Some((file_index, block_start)) = self.indent_fold_at_cursor() {
                         if let Some((diff_idx, viewport_row)) = self.fold_anchor_at_cursor() {
                             self.pending_fold_anchor = Some(PendingFoldAnchor {
@@ -695,7 +695,7 @@ impl App {
                             });
                         }
                         self.indent_fold_expanded.insert((file_index, block_start));
-                        self.comments_version += 1;
+                        self.versions.bump_comments();
                     } else if let Some((file_index, run_start)) = self
                         .adaptive_fold_at_cursor()
                         .filter(|key| !self.adaptive_fold_expanded.contains(key))
@@ -709,7 +709,7 @@ impl App {
                             });
                         }
                         self.adaptive_fold_expanded.insert((file_index, run_start));
-                        self.comments_version += 1;
+                        self.versions.bump_comments();
                     } else {
                         let pending_anchor =
                             self.fold_anchor_at_cursor()
@@ -719,9 +719,9 @@ impl App {
                                     viewport_row,
                                     queued_generation: self.cluster_rows_generation.get(),
                                 });
-                        let comments_version = self.comments_version;
+                        let comments_version = self.versions.comments();
                         self.toggle_expand_context();
-                        if self.comments_version != comments_version {
+                        if self.versions.comments() != comments_version {
                             self.pending_fold_anchor = pending_anchor;
                         }
                     }
@@ -729,16 +729,16 @@ impl App {
                 KeyCode::Char('X') => {
                     if let Some((file_index, run_start)) = self.density_fold_at_cursor() {
                         self.density_fold_expanded.remove(&(file_index, run_start));
-                        self.comments_version += 1;
+                        self.versions.bump_comments();
                     } else if let Some((file_index, block_start)) = self.indent_fold_at_cursor() {
                         self.indent_fold_expanded.remove(&(file_index, block_start));
-                        self.comments_version += 1;
+                        self.versions.bump_comments();
                     } else if let Some((file_index, run_start)) = self
                         .adaptive_fold_at_cursor()
                         .filter(|key| self.adaptive_fold_expanded.contains(key))
                     {
                         self.adaptive_fold_expanded.remove(&(file_index, run_start));
-                        self.comments_version += 1;
+                        self.versions.bump_comments();
                     } else {
                         self.collapse_context();
                     }
@@ -746,12 +746,12 @@ impl App {
                 KeyCode::Char('a') => {
                     self.adaptive_context = !self.adaptive_context;
                     self.adaptive_fold_expanded.clear();
-                    self.comments_version += 1;
+                    self.versions.bump_comments();
                 }
                 KeyCode::Char('s') => {
                     self.density_mode = self.density_mode.toggle_signal();
                     self.density_fold_expanded.clear();
-                    self.comments_version += 1;
+                    self.versions.bump_comments();
                     let state = if self.density_mode == DensityMode::Signal {
                         "on"
                     } else {

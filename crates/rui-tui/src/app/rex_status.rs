@@ -105,8 +105,8 @@ impl App {
         let next = self.rex_records();
         let epoch = current_epoch();
         let bytes = diff_wire_bytes(
-            self.rex_status_epoch,
-            self.rex_status_sent.as_ref(),
+            self.rex_sync.status_epoch,
+            self.rex_sync.status_sent.as_ref(),
             epoch,
             &next,
             in_tmux,
@@ -115,8 +115,8 @@ impl App {
             return;
         }
         if write_batch(out, &bytes).is_ok() {
-            self.rex_status_sent = Some(next);
-            self.rex_status_epoch = epoch;
+            self.rex_sync.status_sent = Some(next);
+            self.rex_sync.status_epoch = epoch;
         }
     }
 
@@ -517,7 +517,7 @@ mod tests {
         let mut checks = quiet_app();
         checks.screen = Screen::Review(0);
         checks.pull_requests = vec![PullRequest::for_test("o", "r", 1)];
-        checks.ci_popup_open = true;
+        checks.ci_popup.open = true;
         assert_status(
             &checks,
             ProgramState::Working,
@@ -585,7 +585,7 @@ mod tests {
     fn task_log_hides_the_error_and_the_please_wait_popup() {
         let mut app = quiet_app();
         app.error_message = Some("disk full".to_string());
-        app.task_log_open = true;
+        app.task_log.open = true;
         app.diff_loading = true;
         assert_status(&app, ProgramState::Working, None, Some("Loading diff"));
 
@@ -611,7 +611,7 @@ mod tests {
     #[test]
     fn help_covers_a_close_confirm() {
         let mut app = quiet_app();
-        app.help_open = true;
+        app.help.open = true;
         app.close_confirm = true;
         app.comment_editing = true;
         assert_status(&app, ProgramState::Idle, None, None);
@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn confirm_overlays_use_fixed_prompts() {
         let mut merge = quiet_app();
-        merge.merge_popup = true;
+        merge.merge_state.open = true;
         assert_status(
             &merge,
             ProgramState::Blocked,
@@ -647,7 +647,7 @@ mod tests {
         );
 
         let mut submit = quiet_app();
-        submit.submit_popup = true;
+        submit.submit_state.open = true;
         assert_status(
             &submit,
             ProgramState::Blocked,
@@ -806,7 +806,7 @@ mod tests {
         let mut app = quiet_app();
         let mut broken = BrokenWrite;
         app.emit_rex_status_if_changed(&mut broken, false);
-        assert!(app.rex_status_sent.is_none());
+        assert!(app.rex_sync.status_sent.is_none());
 
         let idle_seq = format!(
             "\x1b]7501;app=rui:state=idle:title={}\x1b\\",
@@ -847,7 +847,10 @@ mod tests {
             expected_root_title_b64()
         );
         assert!(buf.ends_with(expected_tail.as_bytes()));
-        assert_eq!(app.rex_status_epoch, crate::rex_status::current_epoch());
+        assert_eq!(
+            app.rex_sync.status_epoch,
+            crate::rex_status::current_epoch()
+        );
     }
 
     #[test]

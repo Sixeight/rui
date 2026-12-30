@@ -72,7 +72,7 @@ impl App {
         if query.is_empty() {
             return;
         }
-        self.global_search_results.clear();
+        self.code_nav.global_search_results.clear();
         let files = self
             .commit_diff_files
             .as_deref()
@@ -109,9 +109,10 @@ impl App {
                             trimmed
                         };
                         let preview = format!("{}:{} {}", basename, line_offset, preview_text);
-                        self.global_search_results
+                        self.code_nav
+                            .global_search_results
                             .push((file_idx, line_offset, preview));
-                        if self.global_search_results.len() >= MAX_RESULTS {
+                        if self.code_nav.global_search_results.len() >= MAX_RESULTS {
                             break 'outer;
                         }
                     }
@@ -119,8 +120,8 @@ impl App {
                 }
             }
         }
-        self.global_search_open = !self.global_search_results.is_empty();
-        self.global_search_index = 0;
+        self.code_nav.global_search_open = !self.code_nav.global_search_results.is_empty();
+        self.code_nav.global_search_index = 0;
     }
 
     pub(super) fn jump_to_diff_match(&mut self, forward: bool) {

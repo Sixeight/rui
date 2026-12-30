@@ -545,7 +545,7 @@ mod tests {
             app.pull_requests
                 .push(PullRequest::for_test("owner", "repo", 1));
             app.screen = screen;
-            app.help_open = true;
+            app.help.open = true;
             app.available_background_agents.insert(identity.clone());
             app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::ALT));
             assert_eq!(app.attach_background_agent.as_ref(), Some(&identity));

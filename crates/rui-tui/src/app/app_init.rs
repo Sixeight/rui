@@ -108,7 +108,7 @@ impl App {
         self.diff_loading = true;
         self.comments_loaded = false;
         self.diff_files.clear();
-        self.file_version += 1;
+        self.versions.bump_files();
         self.diff_focus = DiffFocus::FileList;
         self.diff_filter = DiffFilter::All;
         self.language_filter = None;
@@ -133,7 +133,7 @@ impl App {
         self.cached_file_highlights.borrow_mut().clear();
         self.session_user_colors.borrow_mut().clear();
         *self.session_user_colors_key.borrow_mut() = None;
-        *self.ci_log_render_cache.borrow_mut() = None;
+        *self.ci_popup.log_render_cache.borrow_mut() = None;
         *self.markdown_preview_lines_cache.borrow_mut() = None;
         if let Some(agent) = self.agent_terminal.borrow_mut().as_mut() {
             agent.reload_theme();
@@ -392,10 +392,7 @@ impl App {
             launch_checkout_pr: None,
             local_checkout_pr: None,
 
-            submit_popup: false,
-            submit: TextArea::default(),
-            submit_event: ReviewEvent::Comment,
-            submit_focus: SubmitFocus::Body,
+            submit_state: SubmitPopupState::default(),
             flash_message: None,
             pending_terminal_alerts: Vec::new(),
             agent_messages: Vec::new(),
@@ -438,11 +435,7 @@ impl App {
             reaction_selector_target: None,
             ci_success_collapsed: true,
             ci_success_summary_line: Cell::new(usize::MAX),
-            pr_version: 0,
-            file_version: 0,
-            collapsed_version: 0,
-            comments_version: 0,
-            ci_version: 0,
+            versions: CacheVersions::default(),
             cached_visible_prs: RefCell::new(None),
             cached_visible_files: RefCell::new(None),
             cached_file_list_layout: RefCell::new(None),
@@ -483,47 +476,15 @@ impl App {
             generated_patterns: Vec::new(),
             documentation_patterns: Vec::new(),
             base_sha: None,
-            help_open: false,
-            help_query: String::new(),
-            help_search_editing: false,
-            help_scroll: Cell::new(0),
-            help_selected: 0,
-            help_follow_selection: Cell::new(true),
-            help_tab: 0,
-            help_viewport: Cell::new(0),
-            help_max_scroll: Cell::new(0),
-            task_log_open: false,
-            task_log_follow: true,
-            task_log_scroll: 0,
-            task_log_arm_top: false,
-            task_log_viewport: Cell::new(0),
-            task_log_max_scroll: Cell::new(0),
+            help: HelpOverlayState::default(),
+            task_log: TaskLogOverlayState::default(),
             file_list_scroll: Cell::new(0),
             comment_preview: false,
             mention_active: false,
             mention_candidates: Vec::new(),
             mention_index: 0,
-            comment_list_open: false,
-            comment_list_index: 0,
-            comment_list_scroll: 0,
-            comment_list_filter: CommentListFilter::All,
-            comment_list_sort_key,
-            comment_list_sort_dir,
-            comment_detail_max_scroll: Cell::new(0),
-            comment_detail_max_scroll_index: Cell::new(usize::MAX),
-            discussion_list_h_scroll: 0,
-            discussion_list_scroll: Cell::new(0),
-            discussion_pane_focus: DiscussionPaneFocus::List,
-            ci_popup_open: false,
-            ci_popup_index: 0,
-            ci_search: SearchState::default(),
-            ci_annotation_scroll: 0,
-            ci_detail_cursor: Cell::new(0),
-            ci_detail_pending_focus_group: Cell::new(None),
-            ci_detail_pending_scroll: Cell::new(None),
-            ci_detail_end_offset: Cell::new(None),
-            ci_detail_max_scroll: Cell::new(0),
-            ci_detail_max_scroll_index: Cell::new(usize::MAX),
+            comment_list: CommentListState::new(comment_list_sort_key, comment_list_sort_dir),
+            ci_popup: CiPopupState::default(),
             popup_list_scroll: Cell::new(0),
             popup_list_rows: Cell::new(0),
             markdown_preview_open: false,
@@ -535,32 +496,10 @@ impl App {
             markdown_preview_content: String::new(),
             markdown_preview_source: super::markdown_preview::MarkdownPreviewSource::Diff,
             markdown_preview_lines_cache: RefCell::new(None),
-            ci_log_render_cache: RefCell::new(None),
-            global_search_results: Vec::new(),
-            global_search_open: false,
-            global_search_index: 0,
             last_review_sha: None,
-            image_viewer_url: None,
-            image_picker: None,
-            image_cache: RefCell::new(ImageCache::new(
-                IMAGE_CACHE_MAX_BYTES,
-                IMAGE_CACHE_MAX_ENTRIES,
-            )),
-            image_fetch_queue: RefCell::new(Vec::new()),
-            images_rendered: RefCell::new(std::collections::HashSet::new()),
-            images_protected: RefCell::new(std::collections::HashSet::new()),
-            images_in_flight: RefCell::new(std::collections::HashSet::new()),
-            image_fetch_attempts: RefCell::new(HashMap::new()),
+            images: ImagePipelineState::default(),
             snippet_cache: RefCell::new(LruCache::new(32)),
             snippet_fetch_queue: RefCell::new(Vec::new()),
-            ci_log_cache: RefCell::new(LruCache::new(8)),
-            ci_log_fetch_queue: RefCell::new(Vec::new()),
-            ci_log_fold: RefCell::new(HashMap::new()),
-            ci_log_document_cache: RefCell::new(LruCache::new(8)),
-            ci_log_line_meta: Cell::new(Vec::new()),
-            ci_log_smart_expanded: Cell::new(HashSet::new()),
-            ci_log_all_group_ids: Cell::new(HashSet::new()),
-            ci_log_autoscroll_pending: RefCell::new(HashSet::new()),
             raw_diff_cache: None,
             raw_diff_loading: false,
             muted_prs: github::client::load_muted_prs(&local_repo.owner, &local_repo.repo),
@@ -590,29 +529,8 @@ impl App {
             background_agent_stop_target: None,
             leave_review_confirm: None,
             rerequest_confirm: false,
-            merge_popup: false,
-            merge_popup_posts_comment: false,
-            merge_popup_target: None,
-            merge_popup_mode: None,
-            merge: TextArea::default(),
-            merge_method: MergeMethod::Squash,
-            merge_focus: MergeFocus::Body,
-            url_selector_open: false,
-            url_selector_urls: Vec::new(),
-            url_selector_index: 0,
-            url_selector_search: String::new(),
-            url_selector_searching: false,
-            definition_selector_open: false,
-            definition_selector_items: Vec::new(),
-            definition_selector_index: 0,
-            definition_index: RefCell::new(None),
-            reference_selector_open: false,
-            reference_selector_items: Vec::new(),
-            reference_selector_index: 0,
-            symbol_outline_open: false,
-            symbol_outline_items: Vec::new(),
-            symbol_outline_index: 0,
-            symbol_outline_search: SearchState::default(),
+            merge_state: MergePopupState::default(),
+            code_nav: CodeNavState::default(),
             owner_filter_popup: false,
             owner_filter_popup_index: 0,
             owner_filter_popup_pending: crate::types::PrOwnerFilter::all(),
@@ -623,23 +541,10 @@ impl App {
             diff_wrap_lines,
             adaptive_context: true,
             adaptive_fold_expanded: HashSet::new(),
-            adaptive_fold_cursor_map: RefCell::new(Arc::new(HashMap::new())),
             density_mode,
             density_fold_expanded: HashSet::new(),
-            density_fold_cursor_map: RefCell::new(Arc::new(HashMap::new())),
             indent_fold_expanded: HashSet::new(),
-            indent_fold_cursor_map: RefCell::new(Arc::new(HashMap::new())),
-            fold_preview_cursor_map: RefCell::new(Arc::new(HashMap::new())),
-            fold_anchor_cursor_map: RefCell::new(Arc::new(HashMap::new())),
-            hunk_header_cursor_map: RefCell::new(Arc::new(HashMap::new())),
-            context_expand_cursor_map: RefCell::new(Arc::new(HashMap::new())),
-            expanded_context_cursor_map: RefCell::new(Arc::new(HashMap::new())),
-            cursor_comment_targets: RefCell::new(Arc::new(Vec::new())),
-            cursor_left_comment_targets: RefCell::new(Arc::new(Vec::new())),
-            cursor_reaction_targets: RefCell::new(Arc::new(Vec::new())),
-            cursor_moved_targets: RefCell::new(Arc::new(Vec::new())),
-            diff_line_cursor_map: RefCell::new(Arc::new(HashMap::new())),
-            cluster_cursor_rows: RefCell::new(Arc::new(Vec::new())),
+            cursor_maps: RefCell::new(DiffCursorMaps::default()),
             cluster_rows_generation: Cell::new(0),
             pending_moved_jump: None,
             pending_fold_anchor: None,
@@ -671,11 +576,7 @@ impl App {
             list_h_scroll: 0,
             list_h_scroll_max: Cell::new(usize::MAX),
             theme,
-            rex_status_sent: None,
-            rex_status_epoch: 0,
-            rex_resume_sent: None,
-            rex_resume_epoch: 0,
-            rex_resume_last_time: 0,
+            rex_sync: RexSyncState::default(),
         };
         if let Some(warning) = config_warning {
             app.set_error_flash_message(warning);
@@ -767,7 +668,7 @@ impl App {
             if self.background_agent_stop_confirm().is_some() {
                 crate::ui::review_view::draw_background_agent_stop_confirm(frame, self);
             }
-            if self.help_open {
+            if self.help.open {
                 crate::ui::draw_help(frame, self);
             }
             if self.leave_review_confirm == Some(LeaveReview::App) {
@@ -780,7 +681,7 @@ impl App {
                 Screen::Review(_) => crate::ui::review_view::draw(frame, self),
             }
         }
-        if self.image_viewer_url.is_some() {
+        if self.images.viewer_url.is_some() {
             self.release_offscreen_image_protocols();
             self.draw_agent_terminal(frame);
             self.draw_agent_switcher(frame);
@@ -793,7 +694,7 @@ impl App {
         }
         crate::ui::which_key::draw(frame, self);
         let blocking_operation = self.blocking_operation();
-        if blocking_operation.is_some() && !self.task_log_open {
+        if blocking_operation.is_some() && !self.task_log.open {
             let progress = self.operation_progress();
             crate::ui::draw_blocking_loading(
                 frame,
@@ -803,10 +704,10 @@ impl App {
                 self.spinner_frame(),
             );
         }
-        if self.error_message.is_some() && !self.task_log_open {
+        if self.error_message.is_some() && !self.task_log.open {
             crate::ui::draw_error_popup(frame, self);
         }
-        if self.task_log_open {
+        if self.task_log.open {
             crate::ui::task_log::draw(frame, self);
         } else {
             crate::ui::agent_messages::draw(frame, self);
@@ -1200,7 +1101,7 @@ mod tests {
 
         let mut app = App::new_test(test_local_repo());
         app.loading = false;
-        app.image_cache.borrow_mut().insert(
+        app.images.cache.borrow_mut().insert(
             "https://example.com/image.png".to_string(),
             ImageState::Loading { attempts: 0 },
         );
@@ -1222,7 +1123,7 @@ mod tests {
         crate::task_log::with_test_log(|| {
             let mut app = App::new_test(test_local_repo());
             app.loading = false;
-            app.task_log_open = true;
+            app.task_log.open = true;
             app.start_operation(ActiveOperation::PreparingWorktree);
             *app.operation_progress.lock().unwrap() = "Reading repository...".to_string();
             crate::task_log::global().push_note(
@@ -1449,20 +1350,20 @@ mod tests {
         app.loading = false;
         app.pull_requests = vec![PullRequest::for_test("Sixeight", "rui", 1)];
         app.screen = Screen::Review(0);
-        app.url_selector_open = true;
-        app.url_selector_searching = true;
+        app.code_nav.url_selector_open = true;
+        app.code_nav.url_selector_searching = true;
 
         assert!(app.is_text_input_active());
         app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
         assert!(app.running, "typing Q in URL selector search must not quit");
         app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
         assert!(
-            !app.help_open,
+            !app.help.open,
             "typing ? in URL selector search must not open help"
         );
 
-        app.url_selector_open = false;
-        app.url_selector_searching = false;
+        app.code_nav.url_selector_open = false;
+        app.code_nav.url_selector_searching = false;
         app.screen = Screen::List;
         app.agent_list.open = true;
         app.agent_list.search.start_editing();
@@ -1472,7 +1373,7 @@ mod tests {
         assert!(app.running, "typing Q in agent list search must not quit");
         app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
         assert!(
-            !app.help_open,
+            !app.help.open,
             "typing ? in agent list search must not open help"
         );
     }
@@ -1534,7 +1435,7 @@ mod tests {
         app.loading = false;
         app.pull_requests = vec![PullRequest::for_test("Sixeight", "rui", 1)];
         app.screen = Screen::Review(0);
-        app.help_open = true;
+        app.help.open = true;
         app.set_flash_message_for_test("Auto-merge enabled".to_string());
         let review_rendered = render_text(&app);
         assert!(
@@ -1544,7 +1445,7 @@ mod tests {
 
         // Top-level App::draw overlays (which-key, task log) also must not hide the flash toast.
         app.screen = Screen::List;
-        app.help_open = false;
+        app.help.open = false;
         app.start_prefix(PendingPrefix::Filter);
         app.reveal_pending_prefix_now();
         let which_key_rendered = render_text(&app);
@@ -1554,7 +1455,7 @@ mod tests {
         );
 
         app.clear_pending_prefix();
-        app.task_log_open = true;
+        app.task_log.open = true;
         let task_log_rendered = render_text(&app);
         assert!(
             task_log_rendered.contains("✓ Auto-merge enabled"),

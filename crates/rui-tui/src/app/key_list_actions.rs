@@ -700,7 +700,7 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
         assert!(app.running);
-        assert!(!app.help_open);
+        assert!(!app.help.open);
         assert_eq!(app.list_action_search(), "Q?");
     }
 
@@ -815,7 +815,7 @@ mod tests {
             app.pending_action,
             Some(PendingAction::DisableAutoMerge { key: (_, _, 1) })
         ));
-        assert!(!app.merge_popup);
+        assert!(!app.merge_state.open);
     }
 
     /// Team slugs must travel in `team_reviewers`, not `reviewers` — a slug in
@@ -884,9 +884,9 @@ mod tests {
 
         app.selected_index = 0;
         app.run_list_action(ListAction::MergeStack);
-        assert!(app.merge_popup);
+        assert!(app.merge_state.open);
         assert_eq!(
-            app.merge_popup_mode,
+            app.merge_state.mode,
             Some(MergePopupMode::Single {
                 pr: ("owner".into(), "repo".into(), 11),
                 stack_top: Some(("owner".into(), "repo".into(), 12)),
@@ -924,9 +924,9 @@ mod tests {
         );
 
         app.run_list_action(ListAction::Merge);
-        assert!(app.merge_popup);
+        assert!(app.merge_state.open);
         assert_eq!(
-            app.merge_popup_mode,
+            app.merge_state.mode,
             Some(MergePopupMode::Multiple {
                 targets: vec![
                     ("owner".into(), "repo".into(), 12),

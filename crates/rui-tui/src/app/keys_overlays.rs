@@ -60,7 +60,7 @@ impl App {
 
     pub(super) fn handle_discussion_pane_focus_key(&mut self, key: KeyCode) -> bool {
         let focus = match key {
-            KeyCode::Tab | KeyCode::BackTab => match self.discussion_pane_focus {
+            KeyCode::Tab | KeyCode::BackTab => match self.comment_list.pane_focus {
                 DiscussionPaneFocus::List => DiscussionPaneFocus::Detail,
                 DiscussionPaneFocus::Detail => DiscussionPaneFocus::List,
             },
@@ -70,21 +70,21 @@ impl App {
         };
         self.clear_pending_prefix();
         self.flash_message = None;
-        self.discussion_pane_focus = focus;
+        self.comment_list.pane_focus = focus;
         true
     }
 
     pub(super) fn open_task_log(&mut self) {
-        self.task_log_open = true;
-        self.task_log_follow = true;
-        self.task_log_scroll = 0;
-        self.task_log_arm_top = false;
+        self.task_log.open = true;
+        self.task_log.follow = true;
+        self.task_log.scroll = 0;
+        self.task_log.arm_top = false;
         self.clear_pending_prefix();
     }
 
     pub(super) fn handle_task_log_key(&mut self, key: KeyEvent) -> bool {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            let page = self.task_log_viewport.get().max(1);
+            let page = self.task_log.viewport.get().max(1);
             let delta = match key.code {
                 KeyCode::Char('d') => (page / 2).max(1) as i32,
                 KeyCode::Char('u') => -((page / 2).max(1) as i32),
@@ -100,65 +100,66 @@ impl App {
 
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('L') => {
-                self.task_log_open = false;
-                self.task_log_arm_top = false;
+                self.task_log.open = false;
+                self.task_log.arm_top = false;
             }
             KeyCode::Char('j') | KeyCode::Down => self.scroll_task_log(1),
             KeyCode::Char('k') | KeyCode::Up => self.scroll_task_log(-1),
-            KeyCode::Char('g') if self.task_log_arm_top => {
-                self.task_log_arm_top = false;
-                self.task_log_follow = false;
-                self.task_log_scroll = 0;
+            KeyCode::Char('g') if self.task_log.arm_top => {
+                self.task_log.arm_top = false;
+                self.task_log.follow = false;
+                self.task_log.scroll = 0;
             }
             KeyCode::Char('g') => {
-                self.task_log_arm_top = true;
+                self.task_log.arm_top = true;
             }
             KeyCode::Char('G') | KeyCode::Char('f') | KeyCode::End => {
-                self.task_log_arm_top = false;
-                self.task_log_follow = true;
+                self.task_log.arm_top = false;
+                self.task_log.follow = true;
             }
             KeyCode::Home => {
-                self.task_log_arm_top = false;
-                self.task_log_follow = false;
-                self.task_log_scroll = 0;
+                self.task_log.arm_top = false;
+                self.task_log.follow = false;
+                self.task_log.scroll = 0;
             }
             _ => {
-                self.task_log_arm_top = false;
+                self.task_log.arm_top = false;
             }
         }
         true
     }
 
     pub(super) fn scroll_task_log(&mut self, delta: i32) {
-        self.task_log_arm_top = false;
-        if self.task_log_follow {
-            self.task_log_scroll = self.task_log_max_scroll.get();
-            self.task_log_follow = false;
+        self.task_log.arm_top = false;
+        if self.task_log.follow {
+            self.task_log.scroll = self.task_log.max_scroll.get();
+            self.task_log.follow = false;
         }
-        let max = self.task_log_max_scroll.get();
+        let max = self.task_log.max_scroll.get();
         if delta < 0 {
-            self.task_log_scroll = self
-                .task_log_scroll
+            self.task_log.scroll = self
+                .task_log
+                .scroll
                 .saturating_sub(delta.unsigned_abs() as usize);
         } else {
-            self.task_log_scroll = self.task_log_scroll.saturating_add(delta as usize).min(max);
+            self.task_log.scroll = self.task_log.scroll.saturating_add(delta as usize).min(max);
         }
     }
 
     pub(super) fn scroll_help(&mut self, delta: i32) {
-        self.help_follow_selection.set(false);
-        let current = self.help_scroll.get();
+        self.help.follow_selection.set(false);
+        let current = self.help.scroll.get();
         let next = if delta < 0 {
             current.saturating_sub(delta.unsigned_abs() as usize)
         } else {
             let next = current.saturating_add(delta as usize);
-            if self.help_viewport.get() > 0 {
-                next.min(self.help_max_scroll.get())
+            if self.help.viewport.get() > 0 {
+                next.min(self.help.max_scroll.get())
             } else {
                 next
             }
         };
-        self.help_scroll.set(next);
+        self.help.scroll.set(next);
     }
 
     fn move_help_selection(&mut self, delta: i32) {
@@ -167,21 +168,21 @@ impl App {
             self.scroll_help(delta);
             return;
         }
-        let current = self.help_selected.min(count.saturating_sub(1));
-        self.help_selected = if delta < 0 {
+        let current = self.help.selected.min(count.saturating_sub(1));
+        self.help.selected = if delta < 0 {
             current.saturating_sub(delta.unsigned_abs() as usize)
         } else {
             current
                 .saturating_add(delta as usize)
                 .min(count.saturating_sub(1))
         };
-        self.help_follow_selection.set(true);
+        self.help.follow_selection.set(true);
     }
 
     fn execute_selected_help_command(&mut self) -> bool {
         let commands = self.visible_help_command_entries();
         let Some(entry) = commands
-            .get(self.help_selected.min(commands.len().saturating_sub(1)))
+            .get(self.help.selected.min(commands.len().saturating_sub(1)))
             .copied()
         else {
             return false;
@@ -190,7 +191,7 @@ impl App {
             return false;
         };
         self.reset_help_state();
-        self.help_open = false;
+        self.help.open = false;
         self.clear_pending_prefix();
         for key in keys {
             self.handle_key(key.into_key_event());
@@ -199,7 +200,7 @@ impl App {
     }
 
     fn help_page_size(&self) -> usize {
-        let viewport = self.help_viewport.get();
+        let viewport = self.help.viewport.get();
         if viewport > 0 { viewport } else { 10 }
     }
 
@@ -208,29 +209,24 @@ impl App {
     }
 
     fn reset_help_state(&mut self) {
-        self.help_query.clear();
-        self.help_search_editing = false;
-        self.help_scroll.set(0);
-        self.help_selected = 0;
-        self.help_follow_selection.set(true);
-        self.help_tab = 0;
+        self.help.reset();
     }
 
     pub(super) fn handle_help_key(&mut self, key: KeyEvent) -> bool {
-        if self.help_open {
-            if self.help_search_editing {
+        if self.help.open {
+            if self.help.search_editing {
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
                     match key.code {
                         KeyCode::Char('w') => {
-                            let trimmed = self.help_query.trim_end();
+                            let trimmed = self.help.query.trim_end();
                             let cut = trimmed
                                 .rfind(char::is_whitespace)
                                 .map(|idx| idx + 1)
                                 .unwrap_or(0);
-                            self.help_query.truncate(cut);
-                            self.help_scroll.set(0);
-                            self.help_selected = 0;
-                            self.help_follow_selection.set(true);
+                            self.help.query.truncate(cut);
+                            self.help.scroll.set(0);
+                            self.help.selected = 0;
+                            self.help.follow_selection.set(true);
                         }
                         KeyCode::Char('n') => {
                             self.move_help_selection(1);
@@ -252,18 +248,18 @@ impl App {
                 }
                 match key.code {
                     KeyCode::Esc => {
-                        self.help_search_editing = false;
+                        self.help.search_editing = false;
                     }
                     KeyCode::Enter => {
                         if !self.execute_selected_help_command() {
-                            self.help_search_editing = false;
+                            self.help.search_editing = false;
                         }
                     }
                     KeyCode::Backspace => {
-                        self.help_query.pop();
-                        self.help_scroll.set(0);
-                        self.help_selected = 0;
-                        self.help_follow_selection.set(true);
+                        self.help.query.pop();
+                        self.help.scroll.set(0);
+                        self.help.selected = 0;
+                        self.help.follow_selection.set(true);
                     }
                     KeyCode::Down => {
                         self.move_help_selection(1);
@@ -280,10 +276,10 @@ impl App {
                         self.scroll_help(-page);
                     }
                     KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
-                        self.help_query.push(c);
-                        self.help_scroll.set(0);
-                        self.help_selected = 0;
-                        self.help_follow_selection.set(true);
+                        self.help.query.push(c);
+                        self.help.scroll.set(0);
+                        self.help.selected = 0;
+                        self.help.follow_selection.set(true);
                     }
                     _ => {}
                 }
@@ -304,14 +300,14 @@ impl App {
                 }
                 match key.code {
                     KeyCode::Esc => {
-                        if self.help_query.is_empty() {
+                        if self.help.query.is_empty() {
                             self.reset_help_state();
-                            self.help_open = false;
+                            self.help.open = false;
                         } else {
-                            self.help_query.clear();
-                            self.help_scroll.set(0);
-                            self.help_selected = 0;
-                            self.help_follow_selection.set(true);
+                            self.help.query.clear();
+                            self.help.scroll.set(0);
+                            self.help.selected = 0;
+                            self.help.follow_selection.set(true);
                         }
                     }
                     KeyCode::Enter => {
@@ -319,29 +315,29 @@ impl App {
                     }
                     KeyCode::Char('?') | KeyCode::Char('q') => {
                         self.reset_help_state();
-                        self.help_open = false;
+                        self.help.open = false;
                     }
                     KeyCode::Char('E') => {
                         self.reset_help_state();
-                        self.help_open = false;
+                        self.help.open = false;
                         self.open_error_log();
                     }
                     KeyCode::Char('/') => {
-                        self.help_search_editing = true;
+                        self.help.search_editing = true;
                     }
-                    KeyCode::Tab | KeyCode::Right if self.help_query.is_empty() => {
+                    KeyCode::Tab | KeyCode::Right if self.help.query.is_empty() => {
                         let count = self.help_tab_count();
-                        self.help_tab = (self.help_tab + 1) % count;
-                        self.help_scroll.set(0);
-                        self.help_selected = 0;
-                        self.help_follow_selection.set(true);
+                        self.help.tab = (self.help.tab + 1) % count;
+                        self.help.scroll.set(0);
+                        self.help.selected = 0;
+                        self.help.follow_selection.set(true);
                     }
-                    KeyCode::BackTab | KeyCode::Left if self.help_query.is_empty() => {
+                    KeyCode::BackTab | KeyCode::Left if self.help.query.is_empty() => {
                         let count = self.help_tab_count();
-                        self.help_tab = (self.help_tab + count - 1) % count;
-                        self.help_scroll.set(0);
-                        self.help_selected = 0;
-                        self.help_follow_selection.set(true);
+                        self.help.tab = (self.help.tab + count - 1) % count;
+                        self.help.scroll.set(0);
+                        self.help.selected = 0;
+                        self.help.follow_selection.set(true);
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
                         self.move_help_selection(1);
@@ -358,23 +354,23 @@ impl App {
                         self.scroll_help(-page);
                     }
                     KeyCode::Home => {
-                        self.help_follow_selection.set(false);
-                        self.help_scroll.set(0);
+                        self.help.follow_selection.set(false);
+                        self.help.scroll.set(0);
                     }
                     KeyCode::End => {
-                        self.help_follow_selection.set(false);
-                        self.help_scroll.set(if self.help_viewport.get() > 0 {
-                            self.help_max_scroll.get()
+                        self.help.follow_selection.set(false);
+                        self.help.scroll.set(if self.help.viewport.get() > 0 {
+                            self.help.max_scroll.get()
                         } else {
                             usize::MAX
                         });
                     }
                     KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
-                        self.help_search_editing = true;
-                        self.help_query.push(c);
-                        self.help_scroll.set(0);
-                        self.help_selected = 0;
-                        self.help_follow_selection.set(true);
+                        self.help.search_editing = true;
+                        self.help.query.push(c);
+                        self.help.scroll.set(0);
+                        self.help.selected = 0;
+                        self.help.follow_selection.set(true);
                     }
                     _ => {}
                 }
@@ -384,7 +380,7 @@ impl App {
 
         if key.code == KeyCode::Char('?') && !self.is_text_input_active() {
             self.reset_help_state();
-            self.help_open = true;
+            self.help.open = true;
             return true;
         }
 
@@ -440,7 +436,7 @@ impl App {
 
     pub(super) fn selected_comment_copy_text(&self) -> Option<String> {
         let items = self.comment_list_items();
-        let item = items.get(self.comment_list_index)?;
+        let item = items.get(self.comment_list.index)?;
         let text = match item {
             CommentListItem::Thread(thread) => thread
                 .comments
@@ -455,7 +451,7 @@ impl App {
     }
 
     pub(super) fn handle_comment_list_key(&mut self, key: KeyEvent) -> bool {
-        if !self.comment_list_open {
+        if !self.comment_list.open {
             return false;
         }
 
@@ -478,7 +474,7 @@ impl App {
                 KeyCode::Char('g') => {
                     let permalink = self
                         .comment_list_items()
-                        .get(self.comment_list_index)
+                        .get(self.comment_list.index)
                         .and_then(|item| match item {
                             CommentListItem::Thread(thread) => {
                                 thread.comments.first().map(|c| c.html_url.clone())
@@ -498,40 +494,40 @@ impl App {
         }
 
         let item_count = self.comment_list_items().len();
-        self.comment_list_index = self.comment_list_index.min(item_count.saturating_sub(1));
-        if self.discussion_pane_focus == DiscussionPaneFocus::List
-            && let Some(index) = self.popup_list_target(key, self.comment_list_index, item_count)
+        self.comment_list.index = self.comment_list.index.min(item_count.saturating_sub(1));
+        if self.comment_list.pane_focus == DiscussionPaneFocus::List
+            && let Some(index) = self.popup_list_target(key, self.comment_list.index, item_count)
         {
-            if index != self.comment_list_index {
-                self.comment_list_index = index;
-                self.comment_list_scroll = 0;
+            if index != self.comment_list.index {
+                self.comment_list.index = index;
+                self.comment_list.scroll = 0;
             }
             return true;
         }
         let max_scroll = self
             .cached_comment_detail_max_scroll()
             .unwrap_or(usize::MAX);
-        let current_scroll = self.comment_list_scroll.min(max_scroll);
+        let current_scroll = self.comment_list.scroll.min(max_scroll);
         if let Some(scroll) = self.discussion_page_scroll_value(key, current_scroll) {
-            self.comment_list_scroll = scroll.min(max_scroll);
+            self.comment_list.scroll = scroll.min(max_scroll);
             return true;
         }
 
         if self.handle_discussion_pane_focus_key(key.code) {
             return true;
         }
-        if self.discussion_pane_focus == DiscussionPaneFocus::Detail {
+        if self.comment_list.pane_focus == DiscussionPaneFocus::Detail {
             if let Some(scroll) = self.discussion_jump_value(key.code, current_scroll, max_scroll) {
-                self.comment_list_scroll = scroll;
+                self.comment_list.scroll = scroll;
                 return true;
             }
             match key.code {
                 KeyCode::Down | KeyCode::Char('j') => {
-                    self.comment_list_scroll = current_scroll.saturating_add(1).min(max_scroll);
+                    self.comment_list.scroll = current_scroll.saturating_add(1).min(max_scroll);
                     return true;
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
-                    self.comment_list_scroll = current_scroll.saturating_sub(1);
+                    self.comment_list.scroll = current_scroll.saturating_sub(1);
                     return true;
                 }
                 _ => {}
@@ -540,56 +536,56 @@ impl App {
 
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
-                self.comment_list_open = false;
+                self.comment_list.open = false;
             }
             KeyCode::Char('J') => {
-                self.comment_list_scroll = current_scroll.saturating_add(1).min(max_scroll);
+                self.comment_list.scroll = current_scroll.saturating_add(1).min(max_scroll);
             }
             KeyCode::Char('K') => {
-                self.comment_list_scroll = current_scroll.saturating_sub(1);
+                self.comment_list.scroll = current_scroll.saturating_sub(1);
             }
-            KeyCode::Left if self.discussion_pane_focus == DiscussionPaneFocus::List => {
-                self.discussion_list_h_scroll = self.discussion_list_h_scroll.saturating_sub(8);
+            KeyCode::Left if self.comment_list.pane_focus == DiscussionPaneFocus::List => {
+                self.comment_list.list_h_scroll = self.comment_list.list_h_scroll.saturating_sub(8);
             }
-            KeyCode::Right if self.discussion_pane_focus == DiscussionPaneFocus::List => {
-                self.discussion_list_h_scroll = self.discussion_list_h_scroll.saturating_add(8);
+            KeyCode::Right if self.comment_list.pane_focus == DiscussionPaneFocus::List => {
+                self.comment_list.list_h_scroll = self.comment_list.list_h_scroll.saturating_add(8);
             }
             KeyCode::Char('f') => {
-                self.comment_list_filter = self.comment_list_filter.next();
-                self.comment_list_index = 0;
-                self.comment_list_scroll = 0;
-                self.comment_detail_max_scroll_index.set(usize::MAX);
+                self.comment_list.filter = self.comment_list.filter.next();
+                self.comment_list.index = 0;
+                self.comment_list.scroll = 0;
+                self.comment_list.detail_max_scroll_index.set(usize::MAX);
                 self.flash_message = Some((
-                    format!("Comments filter: {}", self.comment_list_filter.label()),
+                    format!("Comments filter: {}", self.comment_list.filter.label()),
                     self.tick_count + 20,
                 ));
             }
             KeyCode::Char('s') => {
                 crate::telemetry::record_action("change_comment_sort");
-                self.comment_list_sort_key = self.comment_list_sort_key.next();
-                self.comment_list_index = 0;
-                self.comment_list_scroll = 0;
-                self.comment_detail_max_scroll_index.set(usize::MAX);
+                self.comment_list.sort_key = self.comment_list.sort_key.next();
+                self.comment_list.index = 0;
+                self.comment_list.scroll = 0;
+                self.comment_list.detail_max_scroll_index.set(usize::MAX);
                 self.flash_message = Some((
                     format!(
                         "Comments sort: {}{}",
-                        self.comment_list_sort_key.label(),
-                        self.comment_list_sort_dir.icon()
+                        self.comment_list.sort_key.label(),
+                        self.comment_list.sort_dir.icon()
                     ),
                     self.tick_count + 20,
                 ));
             }
             KeyCode::Char('S') => {
                 crate::telemetry::record_action("change_comment_sort_direction");
-                self.comment_list_sort_dir = self.comment_list_sort_dir.toggle();
-                self.comment_list_index = 0;
-                self.comment_list_scroll = 0;
-                self.comment_detail_max_scroll_index.set(usize::MAX);
+                self.comment_list.sort_dir = self.comment_list.sort_dir.toggle();
+                self.comment_list.index = 0;
+                self.comment_list.scroll = 0;
+                self.comment_list.detail_max_scroll_index.set(usize::MAX);
                 self.flash_message = Some((
                     format!(
                         "Comments sort: {}{}",
-                        self.comment_list_sort_key.label(),
-                        self.comment_list_sort_dir.icon()
+                        self.comment_list.sort_key.label(),
+                        self.comment_list.sort_dir.icon()
                     ),
                     self.tick_count + 20,
                 ));
@@ -601,7 +597,7 @@ impl App {
                 }
                 let target = self
                     .comment_list_items()
-                    .get(self.comment_list_index)
+                    .get(self.comment_list.index)
                     .map(|item| match item {
                         CommentListItem::Thread(thread) => EnterTarget::Thread((*thread).clone()),
                         CommentListItem::PrComment(_) => EnterTarget::PrComment,
@@ -629,10 +625,10 @@ impl App {
                                 self.reset_diff_scroll();
                             }
                         }
-                        self.comment_list_open = false;
+                        self.comment_list.open = false;
                     }
                     Some(EnterTarget::PrComment) => {
-                        self.discussion_pane_focus = DiscussionPaneFocus::Detail;
+                        self.comment_list.pane_focus = DiscussionPaneFocus::Detail;
                     }
                     None => {}
                 }
@@ -644,7 +640,7 @@ impl App {
                 self.comment_target = CommentTarget::PrLevel;
                 self.comment_editing = true;
                 self.start_comment_editing();
-                self.comment_list_open = false;
+                self.comment_list.open = false;
             }
             KeyCode::Char('r') => {
                 enum ReplyAction {
@@ -654,7 +650,7 @@ impl App {
                 }
                 let action = self
                     .comment_list_items()
-                    .get(self.comment_list_index)
+                    .get(self.comment_list.index)
                     .and_then(|item| match item {
                         CommentListItem::Thread(thread) => {
                             thread.comments.first().map(|c| ReplyAction::Thread(c.id))
@@ -681,19 +677,19 @@ impl App {
                         self.comment_target = CommentTarget::Reply { comment_id };
                         self.comment_editing = true;
                         self.start_comment_editing();
-                        self.comment_list_open = false;
+                        self.comment_list.open = false;
                     }
                     Some(ReplyAction::PrQuote(text)) => {
                         self.comment_target = CommentTarget::PrLevel;
                         self.comment_editing = true;
                         textarea_set(&mut self.comment, &text);
-                        self.comment_list_open = false;
+                        self.comment_list.open = false;
                     }
                     Some(ReplyAction::PrBlank) => {
                         self.comment_target = CommentTarget::PrLevel;
                         self.comment_editing = true;
                         self.start_comment_editing();
-                        self.comment_list_open = false;
+                        self.comment_list.open = false;
                     }
                     None => {}
                 }
@@ -701,7 +697,7 @@ impl App {
             KeyCode::Char('+') => {
                 let target = self
                     .comment_list_items()
-                    .get(self.comment_list_index)
+                    .get(self.comment_list.index)
                     .and_then(|item| match item {
                         CommentListItem::Thread(thread) => thread
                             .comments
@@ -720,7 +716,7 @@ impl App {
             KeyCode::Char('o') => {
                 let bodies: Vec<String> = self
                     .comment_list_items()
-                    .get(self.comment_list_index)
+                    .get(self.comment_list.index)
                     .map(|item| match item {
                         CommentListItem::Thread(thread) => {
                             thread.comments.iter().map(|c| c.body.clone()).collect()
@@ -766,7 +762,7 @@ impl App {
             KeyCode::Char('e') => {
                 let comment_id = self
                     .comment_list_items()
-                    .get(self.comment_list_index)
+                    .get(self.comment_list.index)
                     .and_then(|item| match item {
                         CommentListItem::Thread(thread) => thread.comments.first().map(|c| c.id),
                         CommentListItem::PrComment(_) => None,
@@ -783,7 +779,7 @@ impl App {
                 }
                 let target = self
                     .comment_list_items()
-                    .get(self.comment_list_index)
+                    .get(self.comment_list.index)
                     .and_then(|item| match item {
                         CommentListItem::Thread(thread) => thread
                             .comments
@@ -801,10 +797,10 @@ impl App {
             }
             KeyCode::Char('z') => {
                 self.hide_resolved_comments = !self.hide_resolved_comments;
-                self.comments_version += 1;
-                self.comment_list_index = 0;
-                self.comment_list_scroll = 0;
-                self.comment_detail_max_scroll_index.set(usize::MAX);
+                self.versions.bump_comments();
+                self.comment_list.index = 0;
+                self.comment_list.scroll = 0;
+                self.comment_list.detail_max_scroll_index.set(usize::MAX);
                 let msg = if self.hide_resolved_comments {
                     "Resolved/minimized comments hidden"
                 } else {
@@ -863,30 +859,30 @@ impl App {
     }
 
     pub(super) fn handle_url_selector_key(&mut self, key: KeyEvent) -> bool {
-        if !self.url_selector_open {
+        if !self.code_nav.url_selector_open {
             return false;
         }
 
         let visible_count = self.url_selector_visible_indices().len();
-        if self.url_selector_searching {
+        if self.code_nav.url_selector_searching {
             match key.code {
-                KeyCode::Esc => self.url_selector_open = false,
-                KeyCode::Tab => self.url_selector_searching = false,
+                KeyCode::Esc => self.code_nav.url_selector_open = false,
+                KeyCode::Tab => self.code_nav.url_selector_searching = false,
                 KeyCode::Up | KeyCode::Down => {
                     if let Some(index) =
-                        self.popup_list_target(key, self.url_selector_index, visible_count)
+                        self.popup_list_target(key, self.code_nav.url_selector_index, visible_count)
                     {
-                        self.url_selector_index = index;
+                        self.code_nav.url_selector_index = index;
                     }
                 }
                 KeyCode::Enter => self.open_selected_url_selector_item(),
                 KeyCode::Backspace => {
-                    if self.url_selector_search.pop().is_some() {
+                    if self.code_nav.url_selector_search.pop().is_some() {
                         self.reset_url_selector_selection();
                     }
                 }
                 KeyCode::Char(character) => {
-                    self.url_selector_search.push(character);
+                    self.code_nav.url_selector_search.push(character);
                     self.reset_url_selector_selection();
                 }
                 _ => {}
@@ -894,13 +890,15 @@ impl App {
             return true;
         }
 
-        if let Some(index) = self.popup_list_target(key, self.url_selector_index, visible_count) {
-            self.url_selector_index = index;
+        if let Some(index) =
+            self.popup_list_target(key, self.code_nav.url_selector_index, visible_count)
+        {
+            self.code_nav.url_selector_index = index;
             return true;
         }
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.url_selector_open = false,
-            KeyCode::Char('/') => self.url_selector_searching = true,
+            KeyCode::Esc | KeyCode::Char('q') => self.code_nav.url_selector_open = false,
+            KeyCode::Char('/') => self.code_nav.url_selector_searching = true,
             KeyCode::Enter => self.open_selected_url_selector_item(),
             _ => {}
         }
@@ -909,44 +907,46 @@ impl App {
     }
 
     fn reset_url_selector_selection(&mut self) {
-        self.url_selector_index = 0;
+        self.code_nav.url_selector_index = 0;
         self.set_popup_list_scroll(0);
     }
 
     fn open_selected_url_selector_item(&mut self) {
         let selected = self
             .url_selector_visible_indices()
-            .get(self.url_selector_index)
+            .get(self.code_nav.url_selector_index)
             .copied();
         if let Some(item) = selected
-            .and_then(|index| self.url_selector_urls.get(index))
+            .and_then(|index| self.code_nav.url_selector_urls.get(index))
             .cloned()
         {
             self.open_url_selector_item(&item);
-            self.url_selector_open = false;
+            self.code_nav.url_selector_open = false;
         }
     }
 
     pub(super) fn handle_global_search_key(&mut self, key: KeyEvent) -> bool {
-        if !self.global_search_open {
+        if !self.code_nav.global_search_open {
             return false;
         }
 
         if let Some(index) = self.popup_list_target(
             key,
-            self.global_search_index,
-            self.global_search_results.len(),
+            self.code_nav.global_search_index,
+            self.code_nav.global_search_results.len(),
         ) {
-            self.global_search_index = index;
+            self.code_nav.global_search_index = index;
             return true;
         }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
-                self.global_search_open = false;
+                self.code_nav.global_search_open = false;
             }
             KeyCode::Enter => {
-                if let Some(&(file_idx, line_offset, _)) =
-                    self.global_search_results.get(self.global_search_index)
+                if let Some(&(file_idx, line_offset, _)) = self
+                    .code_nav
+                    .global_search_results
+                    .get(self.code_nav.global_search_index)
                 {
                     self.push_jump_mark();
                     self.reveal_file_in_file_list(file_idx);
@@ -956,7 +956,7 @@ impl App {
                     self.diff_focus = DiffFocus::DiffContent;
                     self.pr_panel_view = PrPanelView::None;
                     self.clamp_diff_scroll();
-                    self.global_search_open = false;
+                    self.code_nav.global_search_open = false;
                 }
             }
             _ => {}
@@ -1007,8 +1007,8 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
-        app.help_open = true;
-        app.help_scroll.set(5);
+        app.help.open = true;
+        app.help.scroll.set(5);
         let tab_count = 1 + app.available_help_categories().len();
         assert!(tab_count > 3);
 
@@ -1038,7 +1038,7 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
-        app.help_open = true;
+        app.help.open = true;
         app.set_help_viewport(10);
         app.set_help_max_scroll(30);
 
@@ -1202,8 +1202,8 @@ mod tests {
             is_minimized: false,
             reactions: Default::default(),
         }]);
-        app.comment_list_open = true;
-        app.comment_list_index = 0;
+        app.comment_list.open = true;
+        app.comment_list.index = 0;
 
         assert_eq!(
             app.selected_comment_copy_text().as_deref(),
@@ -1213,7 +1213,7 @@ mod tests {
         app.handle_comment_list_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
         assert_eq!(app.flash_message(), Some("Copied comment"));
 
-        app.comment_list_index = 1;
+        app.comment_list.index = 1;
         assert_eq!(
             app.selected_comment_copy_text().as_deref(),
             Some("Looks good overall")

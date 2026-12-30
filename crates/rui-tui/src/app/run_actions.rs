@@ -81,8 +81,8 @@ impl App {
             });
         let request = MergeRequest {
             key: (pr.owner.clone(), pr.repo.clone(), pr.number),
-            method: self.merge_method,
-            comment: textarea_text(&self.merge),
+            method: self.merge_state.method,
+            comment: textarea_text(&self.merge_state.body),
             stack_number: pr.stack_number,
             stack_dependents: crate::types::stack_dependents_above_count(
                 index,
@@ -122,7 +122,7 @@ impl App {
         let key = request.key;
         let local_repo = self.local_repo.clone();
         let comment = request.comment;
-        self.merge_popup = false;
+        self.merge_state.open = false;
         self.start_operation(if enable_auto_merge {
             ActiveOperation::EnablingAutoMerge
         } else {
@@ -244,7 +244,7 @@ impl App {
         key: (String, String, u64),
     ) {
         let (owner, repo, number) = key.clone();
-        self.merge_popup = false;
+        self.merge_state.open = false;
         self.start_operation(ActiveOperation::DisablingAutoMerge);
         self.pr_mutation_revision = self.pr_mutation_revision.wrapping_add(1);
         bg_tasks.merge = Some(crate::telemetry::spawn_blocking_result(
@@ -388,14 +388,14 @@ impl App {
                 }
             }
             PendingAction::PostMergeComment => {
-                if let Some(key) = self.merge_popup_target.take() {
+                if let Some(key) = self.merge_state.target.take() {
                     let request = self.review.post_request(
                         key.clone(),
                         CommentTarget::PrLevel,
-                        textarea_text(&self.merge),
+                        textarea_text(&self.merge_state.body),
                     );
-                    self.merge = TextArea::default();
-                    self.merge_popup = false;
+                    self.merge_state.body = TextArea::default();
+                    self.merge_state.open = false;
                     self.start_operation(ActiveOperation::PostingComment);
                     self.comment_post_flash_pending = true;
                     let handle =
@@ -421,13 +421,13 @@ impl App {
                     let cache_key = (pr.owner.clone(), pr.repo.clone(), pr.number);
                     let request = self.review.submit_request(
                         cache_key.clone(),
-                        self.submit_event,
-                        textarea_text(&self.submit),
+                        self.submit_state.event,
+                        textarea_text(&self.submit_state.body),
                     );
-                    self.submit_popup = false;
-                    self.submit = TextArea::default();
-                    self.submit_event = ReviewEvent::Comment;
-                    self.submit_focus = SubmitFocus::Body;
+                    self.submit_state.open = false;
+                    self.submit_state.body = TextArea::default();
+                    self.submit_state.event = ReviewEvent::Comment;
+                    self.submit_state.focus = SubmitFocus::Body;
                     self.start_operation(ActiveOperation::SubmittingReview);
                     self.comment_post_flash_pending = false;
                     let handle =
@@ -979,13 +979,13 @@ mod tests {
         second.is_author = true;
         app.pull_requests = vec![first, second];
         app.active_operation = Some(ActiveOperation::ChangingDraftStatus { make_draft: false });
-        app.merge_method = MergeMethod::Squash;
-        textarea_set(&mut app.merge, "first body");
+        app.merge_state.method = MergeMethod::Squash;
+        textarea_set(&mut app.merge_state.body, "first body");
         let first = app
             .capture_merge_action(0, super::key_list::MergeOperation::EnableAutoMerge)
             .unwrap();
-        app.merge_method = MergeMethod::Rebase;
-        textarea_set(&mut app.merge, "second body");
+        app.merge_state.method = MergeMethod::Rebase;
+        textarea_set(&mut app.merge_state.body, "second body");
         let second = app
             .capture_merge_action(1, super::key_list::MergeOperation::EnableAutoMerge)
             .unwrap();
@@ -1022,8 +1022,8 @@ mod tests {
             repo: "repo".into(),
         });
         app.active_operation = Some(ActiveOperation::EnablingAutoMerge);
-        app.merge_popup_target = Some(("owner".into(), "repo".into(), 2));
-        textarea_set(&mut app.merge, "Thanks!");
+        app.merge_state.target = Some(("owner".into(), "repo".into(), 2));
+        textarea_set(&mut app.merge_state.body, "Thanks!");
         let mut bg_tasks = BgTasks::default();
 
         app.handle_pending_action(PendingAction::PostMergeComment, &mut bg_tasks);
@@ -1034,7 +1034,7 @@ mod tests {
         );
         assert!(bg_tasks.diff.is_none());
         assert_eq!(
-            app.merge_popup_target,
+            app.merge_state.target,
             Some(("owner".into(), "repo".into(), 2))
         );
     }

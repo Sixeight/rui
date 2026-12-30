@@ -117,7 +117,7 @@ impl App {
     }
 
     pub fn merge_posts_comment(&self) -> bool {
-        self.merge_popup_posts_comment
+        self.merge_state.posts_comment
     }
 
     pub fn review_mode(&self) -> bool {
@@ -129,83 +129,83 @@ impl App {
     }
 
     pub fn submit_popup(&self) -> bool {
-        self.submit_popup
+        self.submit_state.open
     }
 
     pub fn submit_body(&self) -> String {
-        textarea_text(&self.submit)
+        textarea_text(&self.submit_state.body)
     }
 
     pub fn submit_body_cursor(&self) -> (usize, usize) {
-        self.submit.cursor()
+        self.submit_state.body.cursor()
     }
 
     pub fn submit_event(&self) -> ReviewEvent {
-        self.submit_event
+        self.submit_state.event
     }
 
     pub fn submit_focus(&self) -> SubmitFocus {
-        self.submit_focus
+        self.submit_state.focus
     }
 
     pub fn help_open(&self) -> bool {
-        self.help_open
+        self.help.open
     }
 
     pub(crate) fn task_log_open(&self) -> bool {
-        self.task_log_open
+        self.task_log.open
     }
 
     pub(crate) fn task_log_follow(&self) -> bool {
-        self.task_log_follow
+        self.task_log.follow
     }
 
     pub(crate) fn task_log_scroll(&self) -> usize {
-        self.task_log_scroll
+        self.task_log.scroll
     }
 
     pub(crate) fn set_task_log_viewport(&self, rows: usize) {
-        self.task_log_viewport.set(rows);
+        self.task_log.viewport.set(rows);
     }
 
     pub(crate) fn set_task_log_max_scroll(&self, rows: usize) {
-        self.task_log_max_scroll.set(rows);
+        self.task_log.max_scroll.set(rows);
     }
 
     pub fn help_query(&self) -> &str {
-        &self.help_query
+        &self.help.query
     }
 
     pub fn help_search_editing(&self) -> bool {
-        self.help_search_editing
+        self.help.search_editing
     }
 
     pub fn help_scroll(&self) -> usize {
-        self.help_scroll.get()
+        self.help.scroll.get()
     }
 
     pub(crate) fn set_help_scroll(&self, scroll: usize) {
-        self.help_scroll.set(scroll);
+        self.help.scroll.set(scroll);
     }
 
     pub fn help_selected(&self) -> usize {
-        self.help_selected
+        self.help.selected
     }
 
     pub(crate) fn help_follow_selection(&self) -> bool {
-        self.help_follow_selection.get()
+        self.help.follow_selection.get()
     }
 
     pub fn help_tab(&self) -> usize {
-        self.help_tab
+        self.help.tab
     }
 
     pub(crate) fn set_help_viewport(&self, rows: usize) {
-        self.help_viewport.set(rows);
+        self.help.viewport.set(rows);
     }
 
     pub(crate) fn set_help_max_scroll(&self, rows: usize) {
-        self.help_max_scroll.set(rows);
+        self.help.max_scroll.set(rows);
     }
 
     #[cfg(test)]
@@ -241,27 +241,27 @@ impl App {
     }
 
     pub fn comment_list_open(&self) -> bool {
-        self.comment_list_open
+        self.comment_list.open
     }
 
     pub fn comment_list_index(&self) -> usize {
-        self.comment_list_index
+        self.comment_list.index
     }
 
     pub fn comment_list_scroll(&self) -> usize {
-        self.comment_list_scroll
+        self.comment_list.scroll
     }
 
     pub fn comment_list_filter(&self) -> CommentListFilter {
-        self.comment_list_filter
+        self.comment_list.filter
     }
 
     pub fn comment_list_sort_key(&self) -> CommentSortKey {
-        self.comment_list_sort_key
+        self.comment_list.sort_key
     }
 
     pub fn comment_list_sort_dir(&self) -> SortDir {
-        self.comment_list_sort_dir
+        self.comment_list.sort_dir
     }
 
     pub fn is_comments_loading(&self) -> bool {
@@ -269,37 +269,37 @@ impl App {
     }
 
     pub(crate) fn set_comment_detail_max_scroll(&self, index: usize, max_scroll: usize) {
-        self.comment_detail_max_scroll_index.set(index);
-        self.comment_detail_max_scroll.set(max_scroll);
+        self.comment_list.detail_max_scroll_index.set(index);
+        self.comment_list.detail_max_scroll.set(max_scroll);
     }
 
     pub(crate) fn cached_comment_detail_max_scroll(&self) -> Option<usize> {
-        (self.comment_detail_max_scroll_index.get() == self.comment_list_index)
-            .then_some(self.comment_detail_max_scroll.get())
+        (self.comment_list.detail_max_scroll_index.get() == self.comment_list.index)
+            .then_some(self.comment_list.detail_max_scroll.get())
     }
 
     pub fn discussion_list_h_scroll(&self) -> usize {
-        self.discussion_list_h_scroll
+        self.comment_list.list_h_scroll
     }
 
     pub(crate) fn discussion_list_scroll(&self) -> usize {
-        self.discussion_list_scroll.get()
+        self.comment_list.list_scroll.get()
     }
 
     pub(crate) fn set_discussion_list_scroll(&self, scroll: usize) {
-        self.discussion_list_scroll.set(scroll);
+        self.comment_list.list_scroll.set(scroll);
     }
 
     pub fn discussion_detail_focused(&self) -> bool {
-        self.discussion_pane_focus == DiscussionPaneFocus::Detail
+        self.comment_list.pane_focus == DiscussionPaneFocus::Detail
     }
 
     pub fn ci_popup_open(&self) -> bool {
-        self.ci_popup_open
+        self.ci_popup.open
     }
 
     pub fn is_ci_checks_loading(&self) -> bool {
-        if !self.ci_popup_open {
+        if !self.ci_popup.open {
             return false;
         }
         let crate::types::Screen::Review(index) = self.screen else {
@@ -311,23 +311,23 @@ impl App {
     }
 
     pub fn ci_popup_index(&self) -> usize {
-        self.ci_popup_index
+        self.ci_popup.index
     }
 
     pub fn ci_search_query(&self) -> &str {
-        self.ci_search.query()
+        self.ci_popup.search.query()
     }
 
     pub fn is_ci_search_editing(&self) -> bool {
-        self.ci_search.editing
+        self.ci_popup.search.editing
     }
 
     pub fn ci_search_cursor(&self) -> usize {
-        self.ci_search.cursor_col()
+        self.ci_popup.search.cursor_col()
     }
 
     pub fn visible_ci_check_indices(&self) -> Vec<usize> {
-        let query = self.ci_search.query().to_lowercase();
+        let query = self.ci_popup.search.query().to_lowercase();
         let crate::types::Screen::Review(index) = self.screen else {
             return Vec::new();
         };
@@ -346,30 +346,34 @@ impl App {
     }
 
     pub fn ci_annotation_scroll(&self) -> usize {
-        self.ci_detail_end_offset
+        self.ci_popup
+            .detail_end_offset
             .get()
             .map(|offset| self.ci_detail_max_scroll().saturating_sub(offset))
-            .or_else(|| self.ci_detail_pending_scroll.get())
-            .unwrap_or(self.ci_annotation_scroll)
+            .or_else(|| self.ci_popup.detail_pending_scroll.get())
+            .unwrap_or(self.ci_popup.annotation_scroll)
     }
 
     pub fn ci_detail_max_scroll(&self) -> usize {
-        self.ci_detail_max_scroll.get()
+        self.ci_popup.detail_max_scroll.get()
     }
 
     pub fn cached_ci_detail_max_scroll(&self) -> Option<usize> {
-        (self.ci_detail_max_scroll_index.get() == self.ci_popup_index)
+        (self.ci_popup.detail_max_scroll_index.get() == self.ci_popup.index)
             .then(|| self.ci_detail_max_scroll())
     }
 
     pub fn set_ci_detail_max_scroll(&self, index: usize, max_scroll: usize) {
-        self.ci_detail_max_scroll_index.set(index);
-        self.ci_detail_max_scroll.set(max_scroll);
-        if let Some(offset) = self.ci_detail_end_offset.get() {
-            self.ci_detail_end_offset.set(Some(offset.min(max_scroll)));
+        self.ci_popup.detail_max_scroll_index.set(index);
+        self.ci_popup.detail_max_scroll.set(max_scroll);
+        if let Some(offset) = self.ci_popup.detail_end_offset.get() {
+            self.ci_popup
+                .detail_end_offset
+                .set(Some(offset.min(max_scroll)));
         }
-        if let Some(scroll) = self.ci_detail_pending_scroll.get() {
-            self.ci_detail_pending_scroll
+        if let Some(scroll) = self.ci_popup.detail_pending_scroll.get() {
+            self.ci_popup
+                .detail_pending_scroll
                 .set(Some(scroll.min(max_scroll)));
         }
     }
@@ -407,15 +411,15 @@ impl App {
     }
 
     pub fn global_search_open(&self) -> bool {
-        self.global_search_open
+        self.code_nav.global_search_open
     }
 
     pub fn global_search_index(&self) -> usize {
-        self.global_search_index
+        self.code_nav.global_search_index
     }
 
     pub fn global_search_results(&self) -> &[(usize, usize, String)] {
-        &self.global_search_results
+        &self.code_nav.global_search_results
     }
 
     pub fn draft_confirm(&self) -> bool {
@@ -455,48 +459,49 @@ impl App {
     }
 
     pub fn merge_popup(&self) -> bool {
-        self.merge_popup
+        self.merge_state.open
     }
 
     pub fn merge_body(&self) -> String {
-        textarea_text(&self.merge)
+        textarea_text(&self.merge_state.body)
     }
 
     pub fn merge_body_cursor(&self) -> (usize, usize) {
-        self.merge.cursor()
+        self.merge_state.body.cursor()
     }
 
     pub fn merge_method(&self) -> MergeMethod {
-        self.merge_method
+        self.merge_state.method
     }
 
     pub fn merge_focus(&self) -> MergeFocus {
-        self.merge_focus
+        self.merge_state.focus
     }
 
     pub fn url_selector_open(&self) -> bool {
-        self.url_selector_open
+        self.code_nav.url_selector_open
     }
 
     pub(crate) fn url_selector_urls(&self) -> &[UrlSelectorItem] {
-        &self.url_selector_urls
+        &self.code_nav.url_selector_urls
     }
 
     pub fn url_selector_index(&self) -> usize {
-        self.url_selector_index
+        self.code_nav.url_selector_index
     }
 
     pub fn url_selector_search(&self) -> &str {
-        &self.url_selector_search
+        &self.code_nav.url_selector_search
     }
 
     pub fn url_selector_searching(&self) -> bool {
-        self.url_selector_searching
+        self.code_nav.url_selector_searching
     }
 
     pub fn url_selector_visible_indices(&self) -> Vec<usize> {
-        let query = self.url_selector_search.to_lowercase();
-        self.url_selector_urls
+        let query = self.code_nav.url_selector_search.to_lowercase();
+        self.code_nav
+            .url_selector_urls
             .iter()
             .enumerate()
             .filter_map(|(index, item)| {
@@ -509,27 +514,27 @@ impl App {
     }
 
     pub fn definition_selector_open(&self) -> bool {
-        self.definition_selector_open
+        self.code_nav.definition_selector_open
     }
 
     pub(crate) fn definition_selector_items(&self) -> &[DefinitionCandidate] {
-        &self.definition_selector_items
+        &self.code_nav.definition_selector_items
     }
 
     pub fn definition_selector_index(&self) -> usize {
-        self.definition_selector_index
+        self.code_nav.definition_selector_index
     }
 
     pub fn reference_selector_open(&self) -> bool {
-        self.reference_selector_open
+        self.code_nav.reference_selector_open
     }
 
     pub(crate) fn reference_selector_items(&self) -> &[ReferenceCandidate] {
-        &self.reference_selector_items
+        &self.code_nav.reference_selector_items
     }
 
     pub fn reference_selector_index(&self) -> usize {
-        self.reference_selector_index
+        self.code_nav.reference_selector_index
     }
 
     #[cfg(test)]
@@ -650,27 +655,27 @@ impl App {
     }
 
     pub fn symbol_outline_open(&self) -> bool {
-        self.symbol_outline_open
+        self.code_nav.symbol_outline_open
     }
 
     pub(crate) fn symbol_outline_items(&self) -> &[crate::definition::SymbolOutline] {
-        &self.symbol_outline_items
+        &self.code_nav.symbol_outline_items
     }
 
     pub fn symbol_outline_index(&self) -> usize {
-        self.symbol_outline_index
+        self.code_nav.symbol_outline_index
     }
 
     pub(crate) fn symbol_outline_search_query(&self) -> &str {
-        self.symbol_outline_search.query()
+        self.code_nav.symbol_outline_search.query()
     }
 
     pub(crate) fn symbol_outline_search_editing(&self) -> bool {
-        self.symbol_outline_search.editing
+        self.code_nav.symbol_outline_search.editing
     }
 
     pub(crate) fn symbol_outline_search_cursor(&self) -> usize {
-        self.symbol_outline_search.cursor_col()
+        self.code_nav.symbol_outline_search.cursor_col()
     }
 
     pub fn owner_filter_popup(&self) -> bool {
@@ -718,65 +723,66 @@ impl App {
     }
 
     pub fn set_indent_fold_cursor_map(&self, map: HashMap<usize, (usize, usize)>) {
-        *self.indent_fold_cursor_map.borrow_mut() = Arc::new(map);
+        self.cursor_maps.borrow_mut().indent_fold = Arc::new(map);
     }
 
     pub fn indent_fold_at_cursor(&self) -> Option<(usize, usize)> {
-        self.indent_fold_cursor_map
+        self.cursor_maps
             .borrow()
+            .indent_fold
             .get(&self.diff_cursor)
             .copied()
     }
 
     #[cfg(test)]
     pub(crate) fn set_fold_preview_cursor_map(&self, map: HashMap<usize, FoldPreviewTarget>) {
-        *self.fold_preview_cursor_map.borrow_mut() = Arc::new(map);
+        self.cursor_maps.borrow_mut().fold_preview = Arc::new(map);
     }
 
     pub fn set_fold_anchor_cursor_map(&self, map: HashMap<usize, (usize, usize)>) {
-        *self.fold_anchor_cursor_map.borrow_mut() = Arc::new(map);
+        self.cursor_maps.borrow_mut().fold_anchor = Arc::new(map);
     }
 
     pub fn set_fold_preview_anchor(&self, diff_idx: usize, viewport_row: usize) {
-        let mut map = self.fold_anchor_cursor_map.borrow().as_ref().clone();
+        let mut maps = self.cursor_maps.borrow_mut();
+        let mut map = maps.fold_anchor.as_ref().clone();
         map.insert(self.diff_cursor, (diff_idx, viewport_row));
-        *self.fold_anchor_cursor_map.borrow_mut() = Arc::new(map);
+        maps.fold_anchor = Arc::new(map);
     }
 
     pub fn fold_anchor_at_cursor(&self) -> Option<(usize, usize)> {
-        self.fold_anchor_cursor_map
-            .borrow()
+        let maps = self.cursor_maps.borrow();
+        maps.fold_anchor
             .get(&self.diff_cursor)
             .copied()
             .or_else(|| {
-                self.diff_line_cursor_map
-                    .borrow()
-                    .iter()
-                    .find_map(|(&diff_idx, &cursor_row)| {
-                        (cursor_row == self.diff_cursor)
-                            .then_some((diff_idx, cursor_row.saturating_sub(self.diff_scroll)))
-                    })
+                maps.diff_lines.iter().find_map(|(&diff_idx, &cursor_row)| {
+                    (cursor_row == self.diff_cursor)
+                        .then_some((diff_idx, cursor_row.saturating_sub(self.diff_scroll)))
+                })
             })
     }
 
     pub fn set_density_fold_cursor_map(&self, map: HashMap<usize, (usize, usize)>) {
-        *self.density_fold_cursor_map.borrow_mut() = Arc::new(map);
+        self.cursor_maps.borrow_mut().density_fold = Arc::new(map);
     }
 
     pub fn density_fold_at_cursor(&self) -> Option<(usize, usize)> {
-        self.density_fold_cursor_map
+        self.cursor_maps
             .borrow()
+            .density_fold
             .get(&self.diff_cursor)
             .copied()
     }
 
     pub fn set_adaptive_fold_cursor_map(&self, map: HashMap<usize, (usize, usize)>) {
-        *self.adaptive_fold_cursor_map.borrow_mut() = Arc::new(map);
+        self.cursor_maps.borrow_mut().adaptive_fold = Arc::new(map);
     }
 
     pub fn adaptive_fold_at_cursor(&self) -> Option<(usize, usize)> {
-        self.adaptive_fold_cursor_map
+        self.cursor_maps
             .borrow()
+            .adaptive_fold
             .get(&self.diff_cursor)
             .copied()
     }
@@ -787,121 +793,108 @@ impl App {
     }
 
     pub fn set_hunk_header_cursor_map(&self, map: HashMap<usize, usize>) {
-        *self.hunk_header_cursor_map.borrow_mut() = Arc::new(map);
+        self.cursor_maps.borrow_mut().hunk_header = Arc::new(map);
     }
 
     pub fn set_context_expand_cursor_map(&self, map: HashMap<usize, ContextExpandTarget>) {
-        *self.context_expand_cursor_map.borrow_mut() = Arc::new(map);
+        self.cursor_maps.borrow_mut().context_expand = Arc::new(map);
     }
 
     pub fn context_expand_target_at_cursor(&self) -> Option<ContextExpandTarget> {
-        self.context_expand_cursor_map
+        self.cursor_maps
             .borrow()
+            .context_expand
             .get(&self.diff_cursor)
             .copied()
     }
 
     pub fn set_expanded_context_cursor_map(&self, map: HashMap<usize, ContextExpandTarget>) {
-        *self.expanded_context_cursor_map.borrow_mut() = Arc::new(map);
+        self.cursor_maps.borrow_mut().expanded_context = Arc::new(map);
     }
 
     pub fn expanded_context_target_at_cursor(&self) -> Option<ContextExpandTarget> {
-        self.expanded_context_cursor_map
+        self.cursor_maps
             .borrow()
+            .expanded_context
             .get(&self.diff_cursor)
             .copied()
     }
 
     pub fn set_cursor_comment_targets(&self, targets: Vec<CommentTarget>) {
-        *self.cursor_comment_targets.borrow_mut() = Arc::new(targets);
+        self.cursor_maps.borrow_mut().comments = Arc::new(targets);
     }
 
     pub fn cursor_comment_target_at(&self, cursor: usize) -> CommentTarget {
-        let targets = self.cursor_comment_targets.borrow();
-        targets.get(cursor).cloned().unwrap_or(CommentTarget::None)
+        self.cursor_maps
+            .borrow()
+            .comments
+            .get(cursor)
+            .cloned()
+            .unwrap_or(CommentTarget::None)
     }
 
     pub fn set_cursor_left_comment_targets(&self, targets: Vec<CommentTarget>) {
-        *self.cursor_left_comment_targets.borrow_mut() = Arc::new(targets);
+        self.cursor_maps.borrow_mut().left_comments = Arc::new(targets);
     }
 
     pub fn cursor_left_comment_target_at(&self, cursor: usize) -> CommentTarget {
-        let targets = self.cursor_left_comment_targets.borrow();
-        targets.get(cursor).cloned().unwrap_or(CommentTarget::None)
+        self.cursor_maps
+            .borrow()
+            .left_comments
+            .get(cursor)
+            .cloned()
+            .unwrap_or(CommentTarget::None)
     }
 
     #[cfg(test)]
     pub(crate) fn set_cursor_moved_targets(&self, targets: Vec<Option<MovedJumpTarget>>) {
-        *self.cursor_moved_targets.borrow_mut() = Arc::new(targets);
+        self.cursor_maps.borrow_mut().moved = Arc::new(targets);
     }
 
     pub(crate) fn moved_target_at_cursor(&self, cursor: usize) -> Option<MovedJumpTarget> {
-        self.cursor_moved_targets
+        self.cursor_maps
             .borrow()
+            .moved
             .get(cursor)
             .copied()
             .flatten()
     }
 
     pub fn set_diff_line_cursor_map(&self, map: HashMap<usize, usize>) {
-        *self.diff_line_cursor_map.borrow_mut() = Arc::new(map);
+        self.cursor_maps.borrow_mut().diff_lines = Arc::new(map);
     }
 
     pub fn diff_cursor_for_diff_idx(&self, diff_idx: usize) -> Option<usize> {
-        self.diff_line_cursor_map.borrow().get(&diff_idx).copied()
+        self.cursor_maps.borrow().diff_lines.get(&diff_idx).copied()
     }
 
     pub fn set_cluster_cursor_rows(&self, rows: Vec<usize>) {
-        *self.cluster_cursor_rows.borrow_mut() = Arc::new(rows);
+        self.cursor_maps.borrow_mut().cluster_rows = Arc::new(rows);
         self.cluster_rows_generation
             .set(self.cluster_rows_generation.get().wrapping_add(1));
     }
 
     pub fn set_cursor_reaction_targets(&self, targets: Vec<Option<crate::types::ReactionTarget>>) {
-        *self.cursor_reaction_targets.borrow_mut() = Arc::new(targets);
+        self.cursor_maps.borrow_mut().reactions = Arc::new(targets);
     }
 
     pub(crate) fn diff_cursor_maps(&self) -> DiffCursorMaps {
-        DiffCursorMaps {
-            indent_fold: Arc::clone(&self.indent_fold_cursor_map.borrow()),
-            density_fold: Arc::clone(&self.density_fold_cursor_map.borrow()),
-            adaptive_fold: Arc::clone(&self.adaptive_fold_cursor_map.borrow()),
-            fold_preview: Arc::clone(&self.fold_preview_cursor_map.borrow()),
-            fold_anchor: Arc::clone(&self.fold_anchor_cursor_map.borrow()),
-            hunk_header: Arc::clone(&self.hunk_header_cursor_map.borrow()),
-            context_expand: Arc::clone(&self.context_expand_cursor_map.borrow()),
-            expanded_context: Arc::clone(&self.expanded_context_cursor_map.borrow()),
-            comments: Arc::clone(&self.cursor_comment_targets.borrow()),
-            left_comments: Arc::clone(&self.cursor_left_comment_targets.borrow()),
-            reactions: Arc::clone(&self.cursor_reaction_targets.borrow()),
-            moved: Arc::clone(&self.cursor_moved_targets.borrow()),
-            diff_lines: Arc::clone(&self.diff_line_cursor_map.borrow()),
-            cluster_rows: Arc::clone(&self.cluster_cursor_rows.borrow()),
-        }
+        self.cursor_maps.borrow().clone()
     }
 
     pub(crate) fn restore_diff_cursor_maps(&self, maps: &DiffCursorMaps) {
-        *self.indent_fold_cursor_map.borrow_mut() = Arc::clone(&maps.indent_fold);
-        *self.density_fold_cursor_map.borrow_mut() = Arc::clone(&maps.density_fold);
-        *self.adaptive_fold_cursor_map.borrow_mut() = Arc::clone(&maps.adaptive_fold);
-        *self.fold_preview_cursor_map.borrow_mut() = Arc::clone(&maps.fold_preview);
-        *self.fold_anchor_cursor_map.borrow_mut() = Arc::clone(&maps.fold_anchor);
-        *self.hunk_header_cursor_map.borrow_mut() = Arc::clone(&maps.hunk_header);
-        *self.context_expand_cursor_map.borrow_mut() = Arc::clone(&maps.context_expand);
-        *self.expanded_context_cursor_map.borrow_mut() = Arc::clone(&maps.expanded_context);
-        *self.cursor_comment_targets.borrow_mut() = Arc::clone(&maps.comments);
-        *self.cursor_left_comment_targets.borrow_mut() = Arc::clone(&maps.left_comments);
-        *self.cursor_reaction_targets.borrow_mut() = Arc::clone(&maps.reactions);
-        *self.cursor_moved_targets.borrow_mut() = Arc::clone(&maps.moved);
-        *self.diff_line_cursor_map.borrow_mut() = Arc::clone(&maps.diff_lines);
-        *self.cluster_cursor_rows.borrow_mut() = Arc::clone(&maps.cluster_rows);
+        *self.cursor_maps.borrow_mut() = maps.clone();
         self.cluster_rows_generation
             .set(self.cluster_rows_generation.get().wrapping_add(1));
     }
 
     pub fn cursor_reaction_target_at(&self, cursor: usize) -> Option<crate::types::ReactionTarget> {
-        let targets = self.cursor_reaction_targets.borrow();
-        targets.get(cursor).cloned().flatten()
+        self.cursor_maps
+            .borrow()
+            .reactions
+            .get(cursor)
+            .cloned()
+            .flatten()
     }
 
     pub fn url_input_popup(&self) -> bool {
@@ -1094,11 +1087,11 @@ mod active_operation_tests {
         app.pull_requests
             .push(crate::types::PullRequest::for_test("owner", "repo", 1));
         app.screen = crate::types::Screen::Review(0);
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
 
         assert!(app.is_ci_checks_loading());
 
-        app.ci_popup_open = false;
+        app.ci_popup.open = false;
         assert!(!app.is_ci_checks_loading());
     }
 

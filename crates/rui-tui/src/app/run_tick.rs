@@ -129,7 +129,7 @@ fn prefetch_matches_pr_head(
 impl App {
     fn ci_popup_pr(&self) -> Option<&PullRequest> {
         match self.screen {
-            Screen::Review(index) if self.ci_popup_open => self.pull_requests.get(index),
+            Screen::Review(index) if self.ci_popup.open => self.pull_requests.get(index),
             _ => None,
         }
     }
@@ -147,7 +147,7 @@ impl App {
             return false;
         }
         self.ci_annotation_map = crate::pipeline::ci::build_annotation_map(annotations);
-        self.ci_version = self.ci_version.wrapping_add(1);
+        self.versions.bump_ci();
         true
     }
 
@@ -213,15 +213,15 @@ impl App {
         }
         pr.unresolved_review_thread_count = unresolved;
         pr.unresolved_threads_hydrated = true;
-        self.pr_version += 1;
+        self.versions.bump_prs();
     }
 
     fn reset_ci_detail_view(&mut self) {
-        self.ci_annotation_scroll = 0;
-        self.ci_detail_pending_scroll.set(None);
-        self.ci_detail_end_offset.set(None);
+        self.ci_popup.annotation_scroll = 0;
+        self.ci_popup.detail_pending_scroll.set(None);
+        self.ci_popup.detail_end_offset.set(None);
         self.set_ci_detail_cursor(0);
-        self.ci_detail_pending_focus_group.set(None);
+        self.ci_popup.detail_pending_focus_group.set(None);
         self.clear_ci_log_render_meta();
     }
 
@@ -254,7 +254,7 @@ impl App {
     ) -> HashSet<super::run_tasks::ChecksHydrationKey> {
         let selected = self
             .ci_popup_pr()
-            .and_then(|pr| pr.check_runs.get(self.ci_popup_index))
+            .and_then(|pr| pr.check_runs.get(self.ci_popup.index))
             .map(|run| (run.name.clone(), run.details_url.clone()));
         let attempts_before = self.check_run_attempts(pr_keys);
         let hydrated = super::run_support::apply_checks_updates_to_prs(
@@ -288,18 +288,18 @@ impl App {
                     .position(|run| run.name == name && run.details_url == url)
             });
             if let Some(index) = index {
-                if self.ci_detail_max_scroll_index.get() == self.ci_popup_index {
-                    self.ci_detail_max_scroll_index.set(index);
+                if self.ci_popup.detail_max_scroll_index.get() == self.ci_popup.index {
+                    self.ci_popup.detail_max_scroll_index.set(index);
                 }
-                self.ci_popup_index = index;
+                self.ci_popup.index = index;
             } else {
                 self.ensure_ci_selection_is_visible();
                 self.reset_ci_detail_view();
             }
-        } else if self.ci_popup_open
+        } else if self.ci_popup.open
             && let Some(&index) = self.visible_ci_check_indices().first()
         {
-            self.ci_popup_index = index;
+            self.ci_popup.index = index;
         }
         hydrated
     }
@@ -402,12 +402,12 @@ impl App {
                     crate::ui::review_view::set_repo_base_url(&base);
                     self.pull_requests.push(pr);
                     let idx = self.pull_requests.len() - 1;
-                    self.pr_version += 1;
+                    self.versions.bump_prs();
                     self.suspend_list_search();
                     self.screen = Screen::Review(idx);
                     self.selected_index = idx;
                     self.diff_files.clear();
-                    self.file_version += 1;
+                    self.versions.bump_files();
                     self.clear_error_message();
                     self.diff_focus = if self.review_sidebar_open {
                         DiffFocus::FileList
@@ -586,7 +586,7 @@ impl App {
                     {
                         pr.unresolved_review_thread_count = count;
                         pr.unresolved_threads_hydrated = true;
-                        self.pr_version += 1;
+                        self.versions.bump_prs();
                     }
                 }
                 let mut inbox_changed = false;
@@ -620,7 +620,7 @@ impl App {
                     if current_review_needs_files {
                         self.diff_files = data.files.clone();
                         self.moved_code = moved.clone();
-                        self.file_version += 1;
+                        self.versions.bump_files();
                         self.restore_diff_position_after_fetch(&key);
                         self.diff_loading = true;
                         let (owner, repo, number) = key.clone();
@@ -684,7 +684,7 @@ impl App {
                 if self.is_current_pr(&key) {
                     let previous_items = self.file_list_nav_items();
                     self.moved_code = moved;
-                    self.file_version += 1;
+                    self.versions.bump_files();
                     self.preserve_file_list_position_after_reorder(&previous_items);
                     self.prime_review_annotations_for_active_panel();
                     tick_redraw = true;
@@ -708,7 +708,7 @@ impl App {
                 );
                 self.commit_moved_code = Some(moved);
                 self.commit_diff_files = Some(files);
-                self.file_version += 1;
+                self.versions.bump_files();
                 self.diff_file_index = 0;
                 self.reset_diff_scroll();
                 tick_redraw = true;
@@ -722,7 +722,7 @@ impl App {
             self.line_commit_loading = false;
             let still_matching = matches!(self.screen, Screen::Review(_))
                 && self.current_pr_key() == expected_pr_key
-                && self.file_version == expected_file_version;
+                && self.versions.files() == expected_file_version;
             match handle.await {
                 Ok(Some(commit)) if still_matching => {
                     self.line_commit = Some(commit);
@@ -827,7 +827,7 @@ impl App {
                             .collect();
                         self.diff_files = files;
                         self.moved_code = moved;
-                        self.file_version += 1;
+                        self.versions.bump_files();
                         for file in &mut self.diff_files {
                             if old_viewed.contains(&file.path) {
                                 file.viewed = true;
@@ -1049,7 +1049,7 @@ impl App {
                 Ok(Ok(result)) => {
                     let (message, flash_ticks) = self.handle_merge_success(result);
                     self.flash_message = Some((message, self.tick_count + flash_ticks));
-                    self.merge = TextArea::default();
+                    self.merge_state.body = TextArea::default();
                     self.schedule_or_defer_pr_list_refresh();
                 }
                 Ok(Err(e)) => {
@@ -1078,7 +1078,7 @@ impl App {
                         Ok((key, comment_id, resolved, Ok(()))) => {
                             if self.is_current_pr(&key) {
                                 self.toggle_thread_resolved(comment_id, resolved);
-                                self.comments_version += 1;
+                                self.versions.bump_comments();
                                 self.rebuild_comment_index();
                             }
                             self.pr_mutation_revision = self.pr_mutation_revision.wrapping_add(1);
@@ -1090,7 +1090,7 @@ impl App {
                                 } else {
                                     pr.unresolved_review_thread_count.saturating_add(1)
                                 };
-                                self.pr_version += 1;
+                                self.versions.bump_prs();
                                 self.save_current_pr_cache();
                             }
                             let msg = if resolved {
@@ -1173,7 +1173,7 @@ impl App {
                 }
                 self.comments_loaded = true;
                 if changed {
-                    self.comments_version += 1;
+                    self.versions.bump_comments();
                     self.build_timeline();
                     self.sync_unresolved_count_from_review_threads();
                     self.flash_message =
@@ -1228,7 +1228,7 @@ impl App {
                             bg_tasks.checks_refreshed_at.insert(key, self.tick_count);
                         }
                         if changed {
-                            self.pr_version += 1;
+                            self.versions.bump_prs();
                             let mut inbox_changed = false;
                             for pr in &self.pull_requests {
                                 inbox_changed |= self.inbox_store.observe(pr);
@@ -1258,7 +1258,7 @@ impl App {
                                     ));
                                 }
                             }
-                            if self.ci_popup_open {
+                            if self.ci_popup.open {
                                 self.ci_summary_refresh = true;
                             }
                         }
@@ -1518,7 +1518,7 @@ mod tests {
         let mut app = two_pr_app();
         app.loading = false;
         app.tick_count = 100;
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         app.pull_requests[1]
             .check_runs
             .push(crate::types::CheckRun {
@@ -1537,9 +1537,9 @@ mod tests {
         };
         assert!(app.handle_tick_event_elapsed(&mut tasks, 13).await);
         assert!(tasks.checks.is_none());
-        app.ci_popup_open = false;
+        app.ci_popup.open = false;
         assert!(!app.handle_tick_event_elapsed(&mut tasks, 13).await);
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         app.pull_requests[1].check_runs[0].state = ChecksState::Success;
         assert!(!app.handle_tick_event_elapsed(&mut tasks, 13).await);
     }
@@ -1547,7 +1547,7 @@ mod tests {
     #[test]
     fn ci_elapsed_refresh_keeps_selection_when_completed_checks_reorder() {
         let mut app = two_pr_app();
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         let run = |name: &str| crate::types::CheckRun {
             name: name.into(),
             state: ChecksState::Pending,
@@ -1561,8 +1561,8 @@ mod tests {
         let a = run("build");
         let b = run("test");
         app.pull_requests[1].check_runs = vec![a.clone(), b.clone()];
-        app.ci_popup_index = 1;
-        app.ci_annotation_scroll = 7;
+        app.ci_popup.index = 1;
+        app.ci_popup.annotation_scroll = 7;
         let update = |check_runs| {
             Some(github::client::ChecksUpdate {
                 checks_state: ChecksState::Success,
@@ -1583,11 +1583,11 @@ mod tests {
         };
         let keys = vec![("owner".into(), "repo".into(), 2)];
         app.apply_ci_checks_updates(&keys, vec![update(vec![b, a.clone()])]);
-        assert_eq!(app.ci_popup_index, 0);
-        assert_eq!(app.ci_annotation_scroll, 7);
+        assert_eq!(app.ci_popup.index, 0);
+        assert_eq!(app.ci_popup.annotation_scroll, 7);
         app.apply_ci_checks_updates(&keys, vec![update(vec![a])]);
-        assert_eq!(app.ci_popup_index, 0);
-        assert_eq!(app.ci_annotation_scroll, 0);
+        assert_eq!(app.ci_popup.index, 0);
+        assert_eq!(app.ci_popup.annotation_scroll, 0);
     }
 
     fn ci_elapsed_completed_check(name: &str) -> crate::types::CheckRun {
@@ -1628,16 +1628,16 @@ mod tests {
     #[test]
     fn ci_elapsed_stale_head_refresh_preserves_selection_and_detail_position() {
         let mut app = two_pr_app();
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         app.pull_requests[1].head_oid = "current-head".into();
         app.pull_requests[1].check_runs = vec![
             ci_elapsed_completed_check("build"),
             ci_elapsed_completed_check("test"),
         ];
-        app.ci_popup_index = 1;
-        app.ci_annotation_scroll = 7;
+        app.ci_popup.index = 1;
+        app.ci_popup.annotation_scroll = 7;
         app.set_ci_detail_cursor(9);
-        app.ci_detail_max_scroll_index.set(1);
+        app.ci_popup.detail_max_scroll_index.set(1);
         let keys = vec![("owner".into(), "repo".into(), 2)];
         let update =
             ci_elapsed_checks_update(vec![ci_elapsed_completed_check("build")], "previous-head");
@@ -1647,10 +1647,10 @@ mod tests {
         assert!(hydrated.is_empty());
         assert_eq!(app.pull_requests[1].check_runs.len(), 2);
         assert_eq!(app.pull_requests[1].head_oid, "current-head");
-        assert_eq!(app.ci_popup_index, 1);
-        assert_eq!(app.ci_annotation_scroll, 7);
+        assert_eq!(app.ci_popup.index, 1);
+        assert_eq!(app.ci_popup.annotation_scroll, 7);
         assert_eq!(app.ci_detail_cursor(), 9);
-        assert_eq!(app.ci_detail_max_scroll_index.get(), 1);
+        assert_eq!(app.ci_popup.detail_max_scroll_index.get(), 1);
     }
 
     #[test]
@@ -1688,7 +1688,7 @@ mod tests {
             check_name: "test".into(),
         };
         app.ci_annotation_map = crate::pipeline::ci::build_annotation_map(vec![stale]);
-        let version = app.ci_version;
+        let version = app.versions.ci();
 
         assert!(
             !app.apply_ci_annotations(None),
@@ -1698,7 +1698,7 @@ mod tests {
 
         assert!(app.apply_ci_annotations(Some(Vec::new())));
         assert!(app.ci_annotation_map.is_empty());
-        assert_ne!(app.ci_version, version);
+        assert_ne!(app.versions.ci(), version);
 
         assert!(
             !app.apply_ci_annotations(Some(Vec::new())),
@@ -1709,11 +1709,11 @@ mod tests {
     #[test]
     fn the_detail_cursor_restarts_when_the_log_being_read_is_dropped() {
         let mut app = two_pr_app();
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         app.pull_requests[1].head_oid = "head".into();
         let run = ci_elapsed_completed_check("test");
         app.pull_requests[1].check_runs = vec![run.clone()];
-        app.ci_popup_index = 0;
+        app.ci_popup.index = 0;
         app.cache_ci_log(
             run.details_url.clone(),
             CiLogState::Loaded(Arc::new("long log\n".repeat(50))),
@@ -1772,7 +1772,7 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
         let mut app = two_pr_app();
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         app.pull_requests[1].check_runs = ["build", "test-linux", "test-macos"]
             .map(ci_elapsed_completed_check)
             .to_vec();
@@ -1781,12 +1781,12 @@ mod tests {
             app.handle_ci_popup_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
         }
         app.handle_ci_popup_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(app.ci_popup_index, 1);
-        app.ci_annotation_scroll = 7;
+        assert_eq!(app.ci_popup.index, 1);
+        app.ci_popup.annotation_scroll = 7;
         app.set_ci_detail_cursor(9);
-        app.ci_detail_pending_scroll.set(Some(3));
-        app.ci_detail_end_offset.set(Some(2));
-        app.ci_detail_pending_focus_group.set(Some(1));
+        app.ci_popup.detail_pending_scroll.set(Some(3));
+        app.ci_popup.detail_end_offset.set(Some(2));
+        app.ci_popup.detail_pending_focus_group.set(Some(1));
         let keys = vec![("owner".into(), "repo".into(), 2)];
         let update = ci_elapsed_checks_update(
             vec![
@@ -1798,22 +1798,22 @@ mod tests {
 
         app.apply_ci_checks_updates(&keys, vec![Some(update)]);
 
-        assert_eq!(app.ci_search.query(), "test");
+        assert_eq!(app.ci_popup.search.query(), "test");
         assert_eq!(app.visible_ci_check_indices(), vec![0]);
-        assert_eq!(app.ci_popup_index, 0);
+        assert_eq!(app.ci_popup.index, 0);
         assert_eq!(app.pull_requests[1].check_runs[0].name, "test-macos");
-        assert_eq!(app.ci_annotation_scroll, 0);
+        assert_eq!(app.ci_popup.annotation_scroll, 0);
         assert_eq!(app.ci_detail_cursor(), 0);
-        assert_eq!(app.ci_detail_pending_scroll.get(), None);
-        assert_eq!(app.ci_detail_end_offset.get(), None);
-        assert_eq!(app.ci_detail_pending_focus_group.get(), None);
+        assert_eq!(app.ci_popup.detail_pending_scroll.get(), None);
+        assert_eq!(app.ci_popup.detail_end_offset.get(), None);
+        assert_eq!(app.ci_popup.detail_pending_focus_group.get(), None);
     }
 
     #[test]
     fn ci_popup_selects_top_priority_check_when_checks_finish_loading() {
         let mut app = two_pr_app();
         app.toggle_checks_panel();
-        assert!(app.ci_popup_open);
+        assert!(app.ci_popup.open);
 
         let pass = ci_elapsed_completed_check("pass");
         let mut fail = ci_elapsed_completed_check("fail");
@@ -1825,7 +1825,7 @@ mod tests {
         app.apply_ci_checks_updates(&keys, vec![Some(update)]);
 
         assert_eq!(
-            app.pull_requests[1].check_runs[app.ci_popup_index].name,
+            app.pull_requests[1].check_runs[app.ci_popup.index].name,
             "fail"
         );
     }
@@ -1835,7 +1835,7 @@ mod tests {
         let mut app = two_pr_app();
         app.loading = false;
         app.tick_count = 100;
-        app.ci_popup_open = true;
+        app.ci_popup.open = true;
         app.pull_requests[0].checks_state = ChecksState::Pending;
         app.pull_requests[1].checks_state = ChecksState::Success;
         app.pull_requests[1].check_runs = vec![ci_elapsed_completed_check("test")];
@@ -1899,14 +1899,15 @@ mod tests {
         let mut tasks = BgTasks::default();
 
         deliver_checks_result(&mut app, &mut tasks).await;
-        let version_after_change = app.pr_version;
+        let version_after_change = app.versions.prs();
         assert!(version_after_change > 0, "first result changed the PR");
 
         tasks.checks_refreshed_at.clear();
         deliver_checks_result(&mut app, &mut tasks).await;
 
         assert_eq!(
-            app.pr_version, version_after_change,
+            app.versions.prs(),
+            version_after_change,
             "identical checks result invalidated pr_version caches"
         );
         assert_eq!(
@@ -2417,7 +2418,7 @@ mod tests {
         runtime.block_on(async {
             let mut app = two_pr_app();
             app.pull_requests[1].unresolved_review_thread_count = 5;
-            let version = app.pr_version;
+            let version = app.versions.prs();
             let thread = |is_resolved| crate::types::CommentThread {
                 node_id: "PRRT_known".into(),
                 path: "src/lib.rs".into(),
@@ -2454,7 +2455,7 @@ mod tests {
             assert_eq!(pr.unresolved_review_thread_count, 1);
             assert!(pr.unresolved_threads_hydrated);
             assert!(
-                app.pr_version > version,
+                app.versions.prs() > version,
                 "list row would render the old count"
             );
             assert_eq!(app.pull_requests[0].unresolved_review_thread_count, 0);
@@ -2466,7 +2467,7 @@ mod tests {
         let mut app = two_pr_app();
         app.pull_requests[1].unresolved_review_thread_count = 0;
         app.pull_requests[1].unresolved_threads_hydrated = true;
-        let version = app.pr_version;
+        let version = app.versions.prs();
         // `fetch_thread_status` failed: no node id matched, every thread
         // defaults to unresolved.
         let unmatched = crate::types::CommentThread {
@@ -2489,7 +2490,7 @@ mod tests {
             app.pull_requests[1].unresolved_review_thread_count, 0,
             "threads of unknown status were counted as unresolved"
         );
-        assert_eq!(app.pr_version, version);
+        assert_eq!(app.versions.prs(), version);
     }
 
     #[test]
@@ -3997,7 +3998,7 @@ mod tests {
                     })
                 }),
                 Some(("owner".to_string(), "repo".to_string(), 2)),
-                app.file_version,
+                app.versions.files(),
             )),
             ..BgTasks::default()
         };

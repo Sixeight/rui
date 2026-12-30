@@ -63,8 +63,9 @@ impl App {
         }
 
         let current_file = self.diff_file_index;
-        self.fold_preview_cursor_map
+        self.cursor_maps
             .borrow()
+            .fold_preview
             .get(&self.diff_cursor)
             .copied()
             .filter(|target| match target {
@@ -191,7 +192,7 @@ impl App {
             .iter()
             .map(|s| s.as_str())
             .collect();
-        cycle_messages(&mut self.merge, &snippets, reverse);
+        cycle_messages(&mut self.merge_state.body, &snippets, reverse);
     }
 
     pub(super) fn copy_pr_url(&mut self) {
@@ -340,8 +341,8 @@ impl App {
         if replaced > 0 {
             // Defer moved detection so large raw diffs don't block the UI thread.
             self.moved_code = MovedCodeMap::empty();
-            self.file_version += 1;
-            self.comments_version += 1;
+            self.versions.bump_files();
+            self.versions.bump_comments();
             self.flash_message = Some((
                 format!("Loaded full diff for {replaced} file(s)"),
                 self.tick_count + 30,
@@ -391,7 +392,7 @@ impl App {
                         for comment in &mut thread.comments {
                             if comment.id == *id {
                                 *comment.reactions.entry(content.to_string()).or_insert(0) += 1;
-                                self.comments_version += 1;
+                                self.versions.bump_comments();
                                 self.build_timeline();
                                 return;
                             }
@@ -404,7 +405,7 @@ impl App {
                 for c in pr_comments.iter_mut() {
                     if c.id == Some(*id) {
                         *c.reactions.entry(content.to_string()).or_insert(0) += 1;
-                        self.comments_version += 1;
+                        self.versions.bump_comments();
                         self.build_timeline();
                         return;
                     }

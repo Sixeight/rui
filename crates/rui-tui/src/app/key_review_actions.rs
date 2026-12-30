@@ -725,6 +725,7 @@ mod tests {
             author: author.to_string(),
             body: format!("{author} body"),
             created_at: "2026-09-24T13:00:00Z".to_string(),
+            updated_at: String::new(),
             path: "src/main.rs".to_string(),
             line: Some(10),
             original_line: None,

@@ -269,7 +269,7 @@ mod tests {
             side: "RIGHT".into(), is_resolved: false, is_outdated: false,
             comments: vec![crate::types::ReviewComment {
                 is_minimized: false, id: 2, node_id: "comment".into(), html_url: String::new(),
-                review_id: Some(1), author: "alice".into(), created_at: String::new(),
+                review_id: Some(1), author: "alice".into(), created_at: String::new(), updated_at: String::new(),
                 path: "README.md".into(), line: None, original_line: None, side: "RIGHT".into(),
                 body: "prefix\n\n<details><summary>Thread fixture</summary>\n\nsecret thread body\n\n</details>".into(),
                 reactions: Default::default(),
@@ -334,6 +334,7 @@ mod tests {
             body: "<details><summary>Popup fixture</summary>\n\nsecret popup body\n\n</details>"
                 .into(),
             created_at: String::new(),
+            updated_at: String::new(),
             comment_type: crate::types::PrCommentType::IssueComment,
             review_id: None,
             commit_id: None,

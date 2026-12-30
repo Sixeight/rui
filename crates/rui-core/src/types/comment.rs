@@ -17,11 +17,22 @@ pub struct ReviewComment {
     pub author: String,
     pub body: String,
     pub created_at: String,
+    pub updated_at: String,
     pub path: String,
     pub line: Option<u64>,
     pub original_line: Option<u64>,
     pub side: String,
     pub reactions: HashMap<String, u64>,
+}
+
+impl ReviewComment {
+    pub fn effective_updated_at(&self) -> &str {
+        if self.updated_at.is_empty() {
+            &self.created_at
+        } else {
+            &self.updated_at
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -47,10 +58,21 @@ pub struct PrComment {
     pub author: String,
     pub body: String,
     pub created_at: String,
+    pub updated_at: String,
     pub comment_type: PrCommentType,
     pub review_id: Option<u64>,
     pub commit_id: Option<String>,
     pub reactions: HashMap<String, u64>,
+}
+
+impl PrComment {
+    pub fn effective_updated_at(&self) -> &str {
+        if self.updated_at.is_empty() {
+            &self.created_at
+        } else {
+            &self.updated_at
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

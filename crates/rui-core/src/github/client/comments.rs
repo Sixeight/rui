@@ -161,6 +161,12 @@ fn issue_comments_from_items(items: &[serde_json::Value]) -> Vec<PrComment> {
             if body_text.is_empty() {
                 return None;
             }
+            let created_at = item["created_at"].as_str().unwrap_or("").to_string();
+            let updated_at = item["updated_at"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&created_at)
+                .to_string();
             Some(PrComment {
                 is_minimized: comment_is_minimized(item),
                 id: item["id"].as_u64(),
@@ -171,7 +177,8 @@ fn issue_comments_from_items(items: &[serde_json::Value]) -> Vec<PrComment> {
                     .unwrap_or("unknown")
                     .to_string(),
                 body: body_text.to_string(),
-                created_at: item["created_at"].as_str().unwrap_or("").to_string(),
+                created_at,
+                updated_at,
                 comment_type: PrCommentType::IssueComment,
                 review_id: None,
                 commit_id: None,
@@ -186,6 +193,7 @@ fn review_comments_from_items(items: &[serde_json::Value]) -> Vec<PrComment> {
         .iter()
         .map(|item| {
             let state = item["state"].as_str().unwrap_or("COMMENTED").to_string();
+            let created_at = item["submitted_at"].as_str().unwrap_or("").to_string();
             PrComment {
                 is_minimized: comment_is_minimized(item),
                 id: None,
@@ -196,7 +204,8 @@ fn review_comments_from_items(items: &[serde_json::Value]) -> Vec<PrComment> {
                     .unwrap_or("unknown")
                     .to_string(),
                 body: item["body"].as_str().unwrap_or("").to_string(),
-                created_at: item["submitted_at"].as_str().unwrap_or("").to_string(),
+                updated_at: created_at.clone(),
+                created_at,
                 comment_type: PrCommentType::ReviewSummary(state),
                 review_id: item["id"].as_u64(),
                 commit_id: item["commit_id"]
@@ -372,6 +381,12 @@ pub(super) fn build_comment_threads(
     for item in &items {
         let id = item["id"].as_u64().unwrap_or(0);
         let node_id = item["node_id"].as_str().unwrap_or("").to_string();
+        let created_at = item["created_at"].as_str().unwrap_or("").to_string();
+        let updated_at = item["updated_at"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&created_at)
+            .to_string();
         let comment = ReviewComment {
             is_minimized: comment_is_minimized(item),
             id,
@@ -383,7 +398,8 @@ pub(super) fn build_comment_threads(
                 .unwrap_or("unknown")
                 .to_string(),
             body: item["body"].as_str().unwrap_or("").to_string(),
-            created_at: item["created_at"].as_str().unwrap_or("").to_string(),
+            created_at,
+            updated_at,
             path: item["path"].as_str().unwrap_or("").to_string(),
             line: item["line"].as_u64(),
             original_line: item["original_line"].as_u64(),
@@ -1676,6 +1692,46 @@ mod tests {
     }
 
     #[test]
+    fn parse_issue_comments_and_threads_preserve_updated_at() {
+        let issue_body = r#"[
+            {
+                "id": 1,
+                "node_id": "IC_1",
+                "html_url": "https://example.com/1",
+                "user": {"login": "bot"},
+                "body": "summary",
+                "created_at": "2026-08-04T01:00:00Z",
+                "updated_at": "2026-08-04T09:00:00Z"
+            }
+        ]"#;
+        let issue_comments = parse_issue_comments(issue_body).unwrap();
+        assert_eq!(issue_comments.len(), 1);
+        assert_eq!(issue_comments[0].created_at, "2026-08-04T01:00:00Z");
+        assert_eq!(issue_comments[0].updated_at, "2026-08-04T09:00:00Z");
+
+        let thread_body = r#"[
+            {
+                "id": 10,
+                "node_id": "RC_10",
+                "html_url": "https://example.com/10",
+                "pull_request_review_id": 99,
+                "user": {"login": "alice"},
+                "body": "edited inline",
+                "created_at": "2026-08-04T02:00:00Z",
+                "updated_at": "2026-08-04T08:00:00Z",
+                "path": "src/lib.rs",
+                "line": 12,
+                "original_line": 12,
+                "side": "RIGHT"
+            }
+        ]"#;
+        let threads = build_comment_threads(thread_body, &HashMap::new()).unwrap();
+        let comment = &threads["src/lib.rs"][0].comments[0];
+        assert_eq!(comment.created_at, "2026-08-04T02:00:00Z");
+        assert_eq!(comment.updated_at, "2026-08-04T08:00:00Z");
+    }
+
+    #[test]
     fn merge_pr_comments_replaces_only_the_changed_kind() {
         let existing = vec![
             PrComment {
@@ -1686,6 +1742,7 @@ mod tests {
                 author: "ann".into(),
                 body: "old issue".into(),
                 created_at: "1".into(),
+                updated_at: String::new(),
                 comment_type: PrCommentType::IssueComment,
                 review_id: None,
                 commit_id: None,
@@ -1699,6 +1756,7 @@ mod tests {
                 author: "bob".into(),
                 body: "approved".into(),
                 created_at: "2".into(),
+                updated_at: String::new(),
                 comment_type: PrCommentType::ReviewSummary("APPROVED".into()),
                 review_id: Some(9),
                 commit_id: None,
@@ -1713,6 +1771,7 @@ mod tests {
             author: "cam".into(),
             body: "new issue".into(),
             created_at: "3".into(),
+            updated_at: String::new(),
             comment_type: PrCommentType::IssueComment,
             review_id: None,
             commit_id: None,

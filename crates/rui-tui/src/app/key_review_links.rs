@@ -1297,6 +1297,7 @@ mod tests {
             author: author.into(),
             body: body.into(),
             created_at: created_at.into(),
+            updated_at: String::new(),
             comment_type,
             review_id: is_review.then_some(10),
             commit_id: None,
@@ -1325,6 +1326,7 @@ mod tests {
                     author: "alice".into(),
                     body: "inline nit".into(),
                     created_at: "2026-07-12T02:00:00Z".into(),
+                    updated_at: String::new(),
                     path: "src/lib.rs".into(),
                     line: Some(12),
                     original_line: None,
@@ -1422,6 +1424,7 @@ mod tests {
                 author: "alice".into(),
                 body: format!("comment {id}"),
                 created_at: created_at.into(),
+                updated_at: String::new(),
                 path: path.into(),
                 line,
                 original_line: line,
@@ -1580,6 +1583,139 @@ mod tests {
         // s -> wraps back to Created
         app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
         assert_eq!(app.comment_list_sort_key(), CommentSortKey::Created);
+    }
+
+    #[test]
+    fn comment_list_sort_reverses_same_timestamp_review_comments_and_distinguishes_created_from_path()
+     {
+        let mut app = App::new_test(test_local_repo());
+        app.comment_list.open = true;
+
+        // Multi-comment GitHub reviews share the exact same created_at second.
+        let make_thread =
+            |id: u64, node_id: &str, path: &str, line: u64| crate::types::CommentThread {
+                node_id: node_id.into(),
+                path: path.into(),
+                line: Some(line),
+                original_line: Some(line),
+                side: "RIGHT".into(),
+                comments: vec![crate::types::ReviewComment {
+                    is_minimized: false,
+                    id,
+                    node_id: format!("RC_{id}"),
+                    html_url: String::new(),
+                    review_id: Some(50),
+                    author: "reviewer".into(),
+                    body: format!("comment {id}"),
+                    created_at: "2026-07-12T10:00:00Z".into(),
+                    updated_at: "2026-07-12T10:00:00Z".into(),
+                    path: path.into(),
+                    line: Some(line),
+                    original_line: Some(line),
+                    side: "RIGHT".into(),
+                    reactions: Default::default(),
+                }],
+                is_resolved: false,
+                is_outdated: false,
+            };
+
+        // Created order (by id): t1 (z.rs:20), t2 (a.rs:10), t3 (m.rs:5)
+        app.diff_comments = std::sync::Arc::new(std::collections::HashMap::from([
+            (
+                "src/z.rs".into(),
+                vec![make_thread(101, "t1", "src/z.rs", 20)],
+            ),
+            (
+                "src/a.rs".into(),
+                vec![make_thread(102, "t2", "src/a.rs", 10)],
+            ),
+            (
+                "src/m.rs".into(),
+                vec![make_thread(103, "t3", "src/m.rs", 5)],
+            ),
+        ]));
+
+        let ids = |app: &App| -> Vec<String> {
+            app.comment_list_items()
+                .into_iter()
+                .map(|item| match item {
+                    CommentListItem::Thread(t) => t.node_id.clone(),
+                    CommentListItem::PrComment(c) => format!("pr_{}", c.id.unwrap_or(0)),
+                })
+                .collect()
+        };
+
+        // Created Asc uses creation id when timestamps match (distinct from path order).
+        assert_eq!(ids(&app), vec!["t1", "t2", "t3"]);
+
+        // Shift+S -> Created Desc must strictly reverse same-second review comments.
+        app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
+        assert_eq!(ids(&app), vec!["t3", "t2", "t1"]);
+
+        // s -> Updated Desc also reverses same-second review comments.
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert_eq!(ids(&app), vec!["t3", "t2", "t1"]);
+
+        // s -> Path Desc orders by path descending (z, m, a).
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert_eq!(ids(&app), vec!["t1", "t3", "t2"]);
+
+        // Shift+S -> Path Asc orders by path ascending (a, m, z).
+        app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
+        assert_eq!(ids(&app), vec!["t2", "t3", "t1"]);
+
+        // s -> Unresolved Asc (t1, t2, t3), Shift+S -> Unresolved Desc (t3, t2, t1).
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert_eq!(ids(&app), vec!["t1", "t2", "t3"]);
+        app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
+        assert_eq!(ids(&app), vec!["t3", "t2", "t1"]);
+    }
+
+    #[test]
+    fn comment_list_updated_sort_uses_edited_comment_updated_at() {
+        let mut app = App::new_test(test_local_repo());
+        app.comment_list.open = true;
+
+        let mut old_edited = test_pr_comment(
+            Some(1),
+            "bot",
+            "summary updated recently",
+            PrCommentType::IssueComment,
+            "2026-07-12T01:00:00Z",
+        );
+        old_edited.updated_at = "2026-07-12T09:00:00Z".into();
+
+        let mut newer_unedited = test_pr_comment(
+            Some(2),
+            "alice",
+            "newer comment",
+            PrCommentType::IssueComment,
+            "2026-07-12T05:00:00Z",
+        );
+        newer_unedited.updated_at = "2026-07-12T05:00:00Z".into();
+
+        app.pr_comments = std::sync::Arc::new(vec![old_edited, newer_unedited]);
+
+        let ids = |app: &App| -> Vec<u64> {
+            app.comment_list_items()
+                .into_iter()
+                .filter_map(|item| match item {
+                    CommentListItem::PrComment(c) => c.id,
+                    CommentListItem::Thread(_) => None,
+                })
+                .collect()
+        };
+
+        // Created Asc: id 1 (01:00) before id 2 (05:00)
+        assert_eq!(ids(&app), vec![1, 2]);
+
+        // s -> Updated Asc: id 2 (updated 05:00) before id 1 (updated 09:00)
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert_eq!(ids(&app), vec![2, 1]);
+
+        // Shift+S -> Updated Desc: id 1 (updated 09:00) before id 2 (updated 05:00)
+        app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
+        assert_eq!(ids(&app), vec![1, 2]);
     }
 
     #[test]
@@ -2511,6 +2647,7 @@ mod tests {
                     author: "alice".into(),
                     body: long_marked_body(),
                     created_at: "2026-07-12T00:00:00Z".into(),
+                    updated_at: String::new(),
                     path: "src/lib.rs".into(),
                     line: Some(4),
                     original_line: None,

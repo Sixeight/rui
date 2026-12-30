@@ -544,16 +544,22 @@ impl App {
         b: &CommentListItem<'_>,
     ) -> std::cmp::Ordering {
         match (a, b) {
-            (CommentListItem::Thread(ta), CommentListItem::Thread(tb)) => ta
-                .path
-                .cmp(&tb.path)
-                .then_with(|| ta.line.cmp(&tb.line))
+            (CommentListItem::Thread(ta), CommentListItem::Thread(tb)) => a
+                .creation_id()
+                .cmp(&b.creation_id())
+                .then_with(|| ta.path.cmp(&tb.path))
+                .then_with(|| {
+                    ta.line
+                        .or(ta.original_line)
+                        .cmp(&tb.line.or(tb.original_line))
+                })
                 .then_with(|| ta.node_id.cmp(&tb.node_id)),
             (CommentListItem::PrComment(ca), CommentListItem::PrComment(cb)) => ca
                 .id
                 .cmp(&cb.id)
                 .then_with(|| ca.review_id.cmp(&cb.review_id))
-                .then_with(|| ca.author.cmp(&cb.author)),
+                .then_with(|| ca.author.cmp(&cb.author))
+                .then_with(|| ca.node_id.cmp(&cb.node_id)),
             (CommentListItem::PrComment(_), CommentListItem::Thread(_)) => std::cmp::Ordering::Less,
             (CommentListItem::Thread(_), CommentListItem::PrComment(_)) => {
                 std::cmp::Ordering::Greater
@@ -613,24 +619,30 @@ impl App {
         let desc = self.comment_list.sort_dir == SortDir::Desc;
         items.sort_by(|a, b| match sort_key {
             CommentSortKey::Created => {
-                let primary = a
+                let ord = a
                     .timestamp()
                     .cmp(b.timestamp())
-                    .then_with(|| a.updated_at().cmp(b.updated_at()));
-                let ord = if desc { primary.reverse() } else { primary };
-                ord.then_with(|| Self::compare_comment_list_tiebreak(a, b))
+                    .then_with(|| a.updated_at().cmp(b.updated_at()))
+                    .then_with(|| Self::compare_comment_list_tiebreak(a, b));
+                if desc { ord.reverse() } else { ord }
             }
             CommentSortKey::Updated => {
-                let primary = a
+                let ord = a
                     .updated_at()
                     .cmp(b.updated_at())
-                    .then_with(|| a.timestamp().cmp(b.timestamp()));
-                let ord = if desc { primary.reverse() } else { primary };
-                ord.then_with(|| Self::compare_comment_list_tiebreak(a, b))
+                    .then_with(|| a.timestamp().cmp(b.timestamp()))
+                    .then_with(|| match (a, b) {
+                        (CommentListItem::Thread(_), CommentListItem::Thread(_)) => {
+                            a.latest_id().cmp(&b.latest_id())
+                        }
+                        _ => std::cmp::Ordering::Equal,
+                    })
+                    .then_with(|| Self::compare_comment_list_tiebreak(a, b));
+                if desc { ord.reverse() } else { ord }
             }
             CommentSortKey::Path => match (a, b) {
                 (CommentListItem::Thread(ta), CommentListItem::Thread(tb)) => {
-                    let primary = ta
+                    let ord = ta
                         .path
                         .cmp(&tb.path)
                         .then_with(|| {
@@ -638,9 +650,10 @@ impl App {
                                 .or(ta.original_line)
                                 .cmp(&tb.line.or(tb.original_line))
                         })
-                        .then_with(|| a.timestamp().cmp(b.timestamp()));
-                    let ord = if desc { primary.reverse() } else { primary };
-                    ord.then_with(|| ta.node_id.cmp(&tb.node_id))
+                        .then_with(|| a.timestamp().cmp(b.timestamp()))
+                        .then_with(|| a.creation_id().cmp(&b.creation_id()))
+                        .then_with(|| ta.node_id.cmp(&tb.node_id));
+                    if desc { ord.reverse() } else { ord }
                 }
                 (CommentListItem::Thread(_), CommentListItem::PrComment(_)) => {
                     std::cmp::Ordering::Less
@@ -649,19 +662,22 @@ impl App {
                     std::cmp::Ordering::Greater
                 }
                 (CommentListItem::PrComment(_), CommentListItem::PrComment(_)) => {
-                    let primary = a.timestamp().cmp(b.timestamp());
-                    let ord = if desc { primary.reverse() } else { primary };
-                    ord.then_with(|| Self::compare_comment_list_tiebreak(a, b))
+                    let ord = a
+                        .timestamp()
+                        .cmp(b.timestamp())
+                        .then_with(|| a.updated_at().cmp(b.updated_at()))
+                        .then_with(|| Self::compare_comment_list_tiebreak(a, b));
+                    if desc { ord.reverse() } else { ord }
                 }
             },
             CommentSortKey::Unresolved => {
-                let primary = a
+                let ord = a
                     .unresolved_rank()
                     .cmp(&b.unresolved_rank())
                     .then_with(|| a.updated_at().cmp(b.updated_at()))
-                    .then_with(|| a.timestamp().cmp(b.timestamp()));
-                let ord = if desc { primary.reverse() } else { primary };
-                ord.then_with(|| Self::compare_comment_list_tiebreak(a, b))
+                    .then_with(|| a.timestamp().cmp(b.timestamp()))
+                    .then_with(|| Self::compare_comment_list_tiebreak(a, b));
+                if desc { ord.reverse() } else { ord }
             }
         });
         items

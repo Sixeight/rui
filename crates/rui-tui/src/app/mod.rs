@@ -840,10 +840,24 @@ impl<'a> CommentListItem<'a> {
             Self::Thread(thread) => thread
                 .comments
                 .iter()
-                .map(|c| c.created_at.as_str())
+                .map(|c| c.effective_updated_at())
                 .max()
                 .unwrap_or(""),
-            Self::PrComment(comment) => comment.created_at.as_str(),
+            Self::PrComment(comment) => comment.effective_updated_at(),
+        }
+    }
+
+    pub(super) fn creation_id(&self) -> u64 {
+        match self {
+            Self::Thread(thread) => thread.comments.first().map_or(0, |c| c.id),
+            Self::PrComment(comment) => comment.id.or(comment.review_id).unwrap_or(0),
+        }
+    }
+
+    pub(super) fn latest_id(&self) -> u64 {
+        match self {
+            Self::Thread(thread) => thread.comments.iter().map(|c| c.id).max().unwrap_or(0),
+            Self::PrComment(comment) => comment.id.or(comment.review_id).unwrap_or(0),
         }
     }
 

@@ -220,6 +220,16 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_comment_list_open_for_test(&mut self, open: bool) {
+        self.comment_list.open = open;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_pr_comments_for_test(&mut self, comments: Vec<PrComment>) {
+        self.pr_comments = Arc::new(comments);
+    }
+
+    #[cfg(test)]
     pub(crate) fn click_target_at(&self, col: u16, row: u16) -> Option<screen_links::ClickTarget> {
         self.screen_links.borrow().click_target_at(col, row)
     }

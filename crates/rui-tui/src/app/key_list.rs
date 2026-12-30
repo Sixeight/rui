@@ -2189,6 +2189,7 @@ mod tests {
             author: "reviewer".to_string(),
             body: "looked at this".to_string(),
             created_at: "2026-07-23T00:00:00Z".to_string(),
+            updated_at: String::new(),
             comment_type: crate::types::PrCommentType::IssueComment,
             review_id: None,
             commit_id: None,

@@ -388,6 +388,7 @@ mod comment_tests {
                 author: "alice".to_string(),
                 body: "body".to_string(),
                 created_at: "2026-03-09T00:00:00Z".to_string(),
+                updated_at: String::new(),
                 path: "src/lib.rs".to_string(),
                 line: Some(1),
                 original_line: None,

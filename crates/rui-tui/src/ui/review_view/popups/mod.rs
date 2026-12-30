@@ -1219,6 +1219,7 @@ mod tests {
             author: "ku".into(),
             body: "LGTM :octocat:\n\nThis is a very long review comment that should wrap across multiple lines when selected so the full body remains readable.".into(),
             created_at: "2026-08-04T06:48:00Z".into(),
+            updated_at: String::new(),
             comment_type: crate::types::PrCommentType::ReviewSummary("APPROVED".into()),
             review_id: Some(1),
             commit_id: None,
@@ -1255,6 +1256,7 @@ mod tests {
             author: "bob".into(),
             body: String::new(),
             created_at: "2026-08-04T06:48:00Z".into(),
+            updated_at: String::new(),
             comment_type: crate::types::PrCommentType::ReviewSummary("DISMISSED".into()),
             review_id: Some(2),
             commit_id: Some("abcdef1234567890".into()),
@@ -1294,6 +1296,7 @@ mod tests {
             author: "bob".into(),
             body,
             created_at: "2026-07-12T00:00:00Z".into(),
+            updated_at: String::new(),
             comment_type: crate::types::PrCommentType::IssueComment,
             review_id: None,
             commit_id: None,
@@ -1344,6 +1347,7 @@ mod tests {
                 author: "alice".into(),
                 body: "![screenshot](https://example.com/screenshot.png)".into(),
                 created_at: "2026-07-12T00:00:00Z".into(),
+                updated_at: String::new(),
                 path: "src/app.rs".into(),
                 line: Some(42),
                 original_line: None,
@@ -1394,6 +1398,7 @@ mod tests {
                 author: "alice".into(),
                 body: url.into(),
                 created_at: "2026-07-12T00:00:00Z".into(),
+                updated_at: String::new(),
                 path: "config.yaml".into(),
                 line: Some(40),
                 original_line: None,
@@ -1432,6 +1437,7 @@ mod tests {
             author: "alice".into(),
             body: "hello".into(),
             created_at: "2026-07-12T00:00:00Z".into(),
+            updated_at: String::new(),
             comment_type,
             review_id: Some(1),
             commit_id: None,
@@ -1635,6 +1641,85 @@ mod tests {
             empty_text.contains("No comments"),
             "should show 'No comments' once loading finishes: {empty_text}"
         );
+    }
+
+    #[test]
+    fn comment_list_popup_reorders_rendered_rows_on_sort_keys() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::new_test(crate::local::LocalRepo {
+            owner: "o".into(),
+            repo: "r".into(),
+            root: std::path::PathBuf::from("/tmp"),
+        });
+        app.set_review_pr_for_test(crate::types::PullRequest::for_test("o", "r", 1));
+        app.set_comment_list_open_for_test(true);
+        app.set_pr_comments_for_test(vec![
+            crate::types::PrComment {
+                is_minimized: false,
+                id: Some(1),
+                node_id: "IC_1".into(),
+                html_url: String::new(),
+                author: "alice".into(),
+                body: "FIRST_MSG".into(),
+                created_at: "2026-07-12T01:00:00Z".into(),
+                updated_at: "2026-07-12T09:00:00Z".into(),
+                comment_type: crate::types::PrCommentType::IssueComment,
+                review_id: None,
+                commit_id: None,
+                reactions: Default::default(),
+            },
+            crate::types::PrComment {
+                is_minimized: false,
+                id: Some(2),
+                node_id: "IC_2".into(),
+                html_url: String::new(),
+                author: "bob".into(),
+                body: "SECOND_MSG".into(),
+                created_at: "2026-07-12T05:00:00Z".into(),
+                updated_at: "2026-07-12T05:00:00Z".into(),
+                comment_type: crate::types::PrCommentType::IssueComment,
+                review_id: None,
+                commit_id: None,
+                reactions: Default::default(),
+            },
+        ]);
+
+        let render_rows = |app: &App| -> Vec<String> {
+            let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+            terminal
+                .draw(|frame| draw_comment_list_popup(frame, app))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect()
+        };
+        let list_row_of = |rows: &[String], needle: &str| -> usize {
+            rows.iter()
+                .position(|row| row.contains("PR") && row.contains(needle))
+                .unwrap_or_else(|| panic!("missing {needle} in rows:\n{}", rows.join("\n")))
+        };
+
+        let before = render_rows(&app);
+        assert!(list_row_of(&before, "FIRST_MSG") < list_row_of(&before, "SECOND_MSG"));
+
+        // Press Shift+S -> Created Desc flips rendered rows
+        app.handle_key_for_test(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT));
+        let desc = render_rows(&app);
+        assert!(desc[1].contains("created↓") || desc.iter().any(|r| r.contains("created↓")));
+        assert!(list_row_of(&desc, "SECOND_MSG") < list_row_of(&desc, "FIRST_MSG"));
+
+        // Press s -> Updated Desc puts FIRST_MSG (updated 09:00) above SECOND_MSG (updated 05:00)
+        app.handle_key_for_test(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        let updated_desc = render_rows(&app);
+        assert!(updated_desc.iter().any(|r| r.contains("updated↓")));
+        assert!(list_row_of(&updated_desc, "FIRST_MSG") < list_row_of(&updated_desc, "SECOND_MSG"));
     }
 
     #[test]

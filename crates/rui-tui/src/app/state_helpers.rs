@@ -177,6 +177,7 @@ mod tests {
             author: String::new(),
             body: String::new(),
             created_at: String::new(),
+            updated_at: String::new(),
             path: String::new(),
             line: None,
             original_line: None,

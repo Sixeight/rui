@@ -127,3 +127,59 @@ fn custom_extension_registers_scopes_imports_and_module_resolution() {
         vec![(0, 1)]
     );
 }
+
+#[cfg(feature = "rust")]
+#[test]
+fn custom_extension_registers_symbol_extractor() {
+    use rui_core::source::{FileSymbolAnalysis, SourceSymbolDef, SymbolDefScope};
+    use rui_tree_sitter::LanguageConfig;
+
+    fn extract_fns(root: tree_sitter::Node<'_>, source: &[u8]) -> FileSymbolAnalysis {
+        fn walk(node: tree_sitter::Node<'_>, source: &[u8], defs: &mut Vec<SourceSymbolDef>) {
+            if node.kind() == "function_item"
+                && let Some(name) = node
+                    .child_by_field_name("name")
+                    .and_then(|n| n.utf8_text(source).ok())
+            {
+                defs.push(SourceSymbolDef {
+                    line: node.start_position().row as u64 + 1,
+                    name: name.to_owned(),
+                    kind: "fn",
+                    scope: SymbolDefScope::TopLevel,
+                    owner: None,
+                    trait_name: None,
+                    is_file_private: false,
+                    owner_is_trait: false,
+                });
+            }
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                walk(child, source, defs);
+            }
+        }
+
+        let mut definitions = Vec::new();
+        walk(root, source, &mut definitions);
+        FileSymbolAnalysis {
+            definitions,
+            usages: Vec::new(),
+        }
+    }
+
+    let mut config = LanguageConfig::new(tree_sitter_rust::LANGUAGE.into());
+    config.symbols = Some(extract_fns);
+
+    let mut registry = LanguageRegistry::default();
+    registry.register(&["flow"], config);
+
+    let analysis = registry
+        .file_symbols("main.flow", "fn handle_event() {}\n")
+        .expect("registered symbol extractor should run");
+    assert_eq!(analysis.definitions.len(), 1);
+    assert_eq!(analysis.definitions[0].name, "handle_event");
+    assert!(
+        registry
+            .file_symbols("other.unknown", "fn x() {}")
+            .is_none()
+    );
+}

@@ -12,9 +12,9 @@ Only non-obvious constraints that are not immediately clear from reading the dir
 
 ### Shape of `App`
 
-- The many files under `crates/rui-tui/src/app/` are **not encapsulated submodules — they are a single `impl App` split across files**. Every file begins with `use super::*`, all fields live on `App` in `crates/rui-tui/src/app/mod.rs`, and filenames reflect method shape (`getters*` = `&self`, `state*` = `&mut self`, `run*` = event loop).
+- The files under `crates/rui-tui/src/app/` are `impl App` split across files (`getters*` = `&self`, `state*` = `&mut self`, `run*` = event loop), while cohesive overlay/subsystem state lives in dedicated structs (`crates/rui-tui/src/app/overlay_state.rs`, `cache_versions.rs`, `lru.rs`, `image_cache.rs`, `pending_action.rs`) and cursor-indexed diff maps live in a single `RefCell<DiffCursorMaps>` (`crates/rui-tui/src/ui/review_view/diff_cursor_maps.rs`).
 - Screen dispatch lives in `App::draw` (`crates/rui-tui/src/app/app_init.rs`), not `ui::draw`. There are only two `Screen` variants: `List` and `Review(usize)`.
-- Shared popups (draft confirmation, merge, foreground operation) are defined in `review_view` and invoked from the List screen (`crates/rui-tui/src/ui/list.rs`).
+- Shared popups (draft confirmation, merge, foreground operation) are defined in `crates/rui-tui/src/ui/review_view/popups/` and invoked from the List screen (`crates/rui-tui/src/ui/list/`).
 - Direct UI rendering input is `AnnotatedLine` (`crates/rui-core/src/pipeline/types.rs`), separate from raw `DiffHunk` / `DiffLine` (`crates/rui-core/src/diff_analysis/diff.rs`).
 
 ### Adding Keybindings
@@ -34,7 +34,7 @@ Only non-obvious constraints that are not immediately clear from reading the dir
 
 ### Caches & Persistence
 
-- Render cache invalidation relies on **five version counters**: `pr_version`, `file_version`, `collapsed_version`, `comments_version`, and `ci_version` (`crates/rui-tui/src/app/mod.rs`). Incrementing the wrong counter serves stale data. `ImportEdgesCache` intentionally ignores `file_version` so marking files viewed does not recompute edges.
+- Render cache invalidation relies on **five version counters** encapsulated in `CacheVersions` (`crates/rui-tui/src/app/cache_versions.rs`): `prs`, `files`, `collapsed`, `comments`, and `ci` (mutated via `bump_*()`). Bumping the wrong counter serves stale data. `ImportEdgesCache` intentionally ignores `files` so marking files viewed does not recompute edges.
 - The PR list cache lives at `~/.cache/rui/{owner}_{repo}/pr_list.json` (6h TTL). Bump `PR_CACHE_SCHEMA` (`crates/rui-core/src/github/client/cache.rs`) whenever the serde shape of `PullRequest` changes.
 - `SessionStore::save_to` (`crates/rui-tui/src/session.rs`) **merges with the on-disk file before writing** because multiple `rui` processes across repos share `$XDG_STATE_HOME/rui/session.json` (default `~/.local/state/rui/session.json`, with legacy fallback from `~/.config/rui/session.json`). Naive full overwrites would wipe other repos' sessions.
 - Persistence failures are silent (early return). Both session and cache files use atomic temp-file + `sync_all` + rename writes.

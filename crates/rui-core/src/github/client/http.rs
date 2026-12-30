@@ -896,8 +896,8 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        fetch::fetch_diff_files(owner, repo, number).unwrap();
-        fetch::fetch_diff_patch(owner, repo, number).unwrap();
+        super::super::diff::fetch_diff_files(owner, repo, number).unwrap();
+        super::super::diff::fetch_diff_patch(owner, repo, number).unwrap();
         let endpoints = comments::comment_watch_endpoints(owner, repo, number);
         let comments::EtagCheckResult::Modified(update) = comments::check_etags(&endpoints, None)
         else {

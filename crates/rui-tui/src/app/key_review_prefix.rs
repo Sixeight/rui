@@ -496,6 +496,9 @@ impl App {
             KeyCode::Char('p') if !self.local_mode => {
                 self.request_one_shot_repo_agent();
             }
+            KeyCode::Char('m') => {
+                self.request_send_prompt_to_agent();
+            }
             KeyCode::Char('h') if !self.local_mode => {
                 self.open_agent_messages();
             }

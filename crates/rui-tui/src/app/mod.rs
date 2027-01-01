@@ -55,6 +55,7 @@ use overlay_state::{
 pub(crate) use pending_action::{ActiveOperation, DraftConfirmTarget, MergePopupMode};
 use pending_action::{MergeRequest, PendingAction, PostCheckoutAction};
 
+mod agent_context;
 mod agent_details;
 mod agent_list;
 mod agent_list_view;
@@ -84,6 +85,7 @@ mod run;
 pub use run::run_logo_preview;
 mod run_actions;
 mod run_actions_fetch;
+pub(crate) use run_agent::SendPromptState;
 mod run_agent;
 mod run_support;
 mod run_tasks;
@@ -754,6 +756,9 @@ pub struct App {
     repo_agent_one_shot_prompt: bool,
     one_shot_repo_agent_pending: Option<String>,
     one_shot_repo_agent_running: bool,
+    agent_prompt_send_state: Option<run_agent::SendPromptState>,
+    agent_prompt_targets_refresh_requested: bool,
+    pending_agent_prompt_send: Option<run_agent::PendingAgentPromptSend>,
     agent_list: agent_list::AgentList,
     local_mode: bool,
     local_diff_mode: local::LocalDiffMode,

@@ -243,6 +243,7 @@ impl App {
             KeyCode::Char('l') => self.open_agent_list(),
             KeyCode::Char('r') => self.toggle_repo_agent(),
             KeyCode::Char('p') => self.request_one_shot_repo_agent(),
+            KeyCode::Char('m') => self.request_send_prompt_to_agent(),
             KeyCode::Char('h') => self.open_agent_messages(),
             _ => return false,
         }

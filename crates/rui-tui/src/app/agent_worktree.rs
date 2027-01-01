@@ -27,6 +27,7 @@ impl App {
                 self.worktree_agent_launch_target = None;
                 self.agent_instruction_launch_target = None;
                 self.repo_agent_one_shot_prompt = false;
+                self.agent_prompt_send_state = None;
                 self.agent_instruction = TextArea::default();
                 self.agent_instruction_popup = true;
             }

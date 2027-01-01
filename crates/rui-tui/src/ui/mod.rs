@@ -320,6 +320,10 @@ fn background_agent_footer(app: &App) -> Vec<Span<'static>> {
 
 pub(crate) fn draw_agent_instruction_popup(frame: &mut Frame, app: &App) {
     let area = app.content_area(frame.area());
+    if let Some(send_state) = app.agent_prompt_send_state() {
+        draw_send_agent_prompt_popup(frame, app, area, send_state);
+        return;
+    }
     let popup_w = (area.width.saturating_mul(4) / 5)
         .max(40)
         .min(area.width.saturating_sub(2))
@@ -366,6 +370,159 @@ pub(crate) fn draw_agent_instruction_popup(frame: &mut Frame, app: &App) {
         &app.agent_instruction_text(),
         app.agent_instruction_cursor(),
         chunks[1],
+        frame,
+        true,
+    );
+}
+
+fn draw_send_agent_prompt_popup(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    state: &crate::app::SendPromptState,
+) {
+    let popup_w = (area.width.saturating_mul(4) / 5)
+        .max(48)
+        .min(area.width.saturating_sub(2))
+        .max(1);
+    let max_preview = area.height.saturating_sub(13).min(4) as usize;
+    let preview_count = state.context.preview_lines.len().min(max_preview);
+    let desired_h = 12 + preview_count as u16;
+    let popup_h = area.height.saturating_sub(2).clamp(1, desired_h);
+
+    let mut hints = vec![
+        ("Enter", "send"),
+        ("Ctrl/Shift Enter", "newline"),
+        ("Esc", "cancel"),
+    ];
+    if state.targets.len() > 1 {
+        hints.insert(0, ("Tab/S-Tab", "agent"));
+    }
+    let help = popup_help(&hints);
+    let inner = render_popup_shell(
+        frame,
+        area,
+        popup_w,
+        popup_h,
+        " Send Prompt to Agent ",
+        &help,
+        PopupAccent::Action,
+    );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let mut constraints = vec![Constraint::Length(1), Constraint::Length(1)];
+    if preview_count > 0 {
+        constraints.push(Constraint::Length(preview_count as u16));
+    }
+    constraints.push(Constraint::Length(1));
+    constraints.push(Constraint::Min(0));
+    let chunks = Layout::vertical(constraints).split(inner);
+
+    let mut next_chunk = 0usize;
+    let target_line = if state.loading_targets && state.targets.is_empty() {
+        Line::from(vec![
+            Span::styled("To: ", theme::muted()),
+            Span::styled(
+                format!("{} Loading running Agents…", app.spinner_frame()),
+                theme::muted(),
+            ),
+        ])
+    } else if let Some(target) = state.targets.get(state.selected) {
+        let state_label = match target.state.as_str() {
+            "blocked" => "input needed",
+            other => other,
+        };
+        let mut spans = vec![
+            Span::styled("To: ", theme::muted()),
+            Span::styled(
+                target.label.clone(),
+                Style::default()
+                    .fg(theme::white())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  "),
+            Span::styled(
+                format!("[{state_label}]"),
+                background_agent_style(Some(&target.state)),
+            ),
+        ];
+        if state.targets.len() > 1 {
+            spans.push(Span::styled(
+                format!("  ({}/{})", state.selected + 1, state.targets.len()),
+                theme::muted(),
+            ));
+        }
+        Line::from(spans)
+    } else if let Some(error) = &state.target_error {
+        Line::from(vec![
+            Span::styled("To: ", theme::muted()),
+            Span::styled(error.clone(), Style::default().fg(theme::red())),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("To: ", theme::muted()),
+            Span::styled(
+                "No running background Agent",
+                Style::default().fg(theme::red()),
+            ),
+        ])
+    };
+    frame.render_widget(Paragraph::new(target_line), chunks[next_chunk]);
+    next_chunk += 1;
+
+    let context_line = Line::from(vec![
+        Span::styled(
+            "Context: ",
+            Style::default()
+                .fg(theme::cyan())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(state.context.summary.clone(), theme::body()),
+    ]);
+    frame.render_widget(Paragraph::new(context_line), chunks[next_chunk]);
+    next_chunk += 1;
+
+    if preview_count > 0 {
+        let width = inner.width as usize;
+        let preview: Vec<Line<'static>> = state
+            .context
+            .preview_lines
+            .iter()
+            .take(preview_count)
+            .map(|line| {
+                let style = if line.starts_with("+ ") {
+                    Style::default().fg(theme::green())
+                } else if line.starts_with("- ") {
+                    Style::default().fg(theme::red())
+                } else {
+                    theme::muted()
+                };
+                let clipped = wrap_to_width(line, width)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                Line::from(Span::styled(clipped, style))
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(preview), chunks[next_chunk]);
+        next_chunk += 1;
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "─".repeat(inner.width as usize),
+            theme::separator(),
+        ))),
+        chunks[next_chunk],
+    );
+    next_chunk += 1;
+
+    render_text_input(
+        &app.agent_instruction_text(),
+        app.agent_instruction_cursor(),
+        chunks[next_chunk],
         frame,
         true,
     );

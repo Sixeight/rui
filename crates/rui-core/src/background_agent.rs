@@ -73,6 +73,7 @@ pub trait AgentBackend: Send + Sync {
         prompt: &str,
     ) -> Result<OneShotAgentCommand>;
     fn stop_agent(&self, identity: &str) -> Result<()>;
+    fn send_prompt(&self, identity: &str, prompt: &str) -> Result<()>;
     fn stop_merged_agents(
         &self,
         merged: &HashSet<String>,
@@ -626,6 +627,18 @@ impl ClaudeCode {
             results.push((identity, result));
         }
         Ok(results)
+    }
+
+    pub fn send_prompt(&self, identity: &str, prompt: &str) -> Result<()> {
+        if prompt.trim().is_empty() {
+            bail!("Prompt cannot be empty");
+        }
+        let _session = self
+            .session(identity)?
+            .context("Claude background session is no longer available")?;
+        bail!(
+            "Claude native background backend cannot send prompts while detached; open the agent panel (ba) first or set [agent].backend = \"rex\" or \"tmux\""
+        )
     }
 
     pub fn stop_agent(&self, identity: &str) -> Result<()> {
@@ -1563,6 +1576,30 @@ esac
         );
         assert!(!one_shot_prompt.contains("Monitor"), "{one_shot_prompt}");
     }
+
+    #[test]
+    fn claude_backend_send_prompt_rejects_empty_and_explains_detached_limitation() {
+        let fixture = Fixture::new();
+        std::fs::copy(
+            fixture.dir.path().join("registered.json"),
+            fixture.dir.path().join("sessions.json"),
+        )
+        .unwrap();
+        let empty_err = fixture
+            .claude
+            .send_prompt("rui-agent-owner/repo-1", "   \n")
+            .unwrap_err()
+            .to_string();
+        assert!(empty_err.contains("empty"), "{empty_err}");
+
+        let detached_err = fixture
+            .claude
+            .send_prompt("rui-agent-owner/repo-1", "check this diff")
+            .unwrap_err()
+            .to_string();
+        assert!(detached_err.contains("ba"), "{detached_err}");
+        assert!(detached_err.contains("rex"), "{detached_err}");
+    }
 }
 
 pub(crate) fn worktree_agent_system_prompt(worktree: &Path, branch: &str) -> String {
@@ -1837,6 +1874,10 @@ impl AgentBackend for ClaudeCode {
 
     fn stop_agent(&self, identity: &str) -> Result<()> {
         ClaudeCode::stop_agent(self, identity)
+    }
+
+    fn send_prompt(&self, identity: &str, prompt: &str) -> Result<()> {
+        ClaudeCode::send_prompt(self, identity, prompt)
     }
 
     fn stop_merged_agents(

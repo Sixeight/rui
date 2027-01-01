@@ -140,6 +140,9 @@ pub(super) struct BgTasks {
         Option<JoinHandle<Result<super::background_agent::AgentCleanup>>>,
     pub(super) last_background_agent_merge_check: Option<std::time::Instant>,
     pub(super) one_shot_repo_agent: Option<JoinHandle<Result<String>>>,
+    pub(super) agent_prompt_targets:
+        Option<JoinHandle<Result<Vec<super::background_agent::AgentSession>>>>,
+    pub(super) agent_prompt_send: Option<(JoinHandle<Result<()>>, String)>,
     pub(super) local_reload: Option<JoinHandle<LocalReloadResult>>,
     /// Background CI annotation fetch, keyed by `(owner, repo, head_sha)`.
     pub(super) ci_annotations: Option<(JoinHandle<CiAnnotationResult>, (String, String, String))>,
@@ -185,6 +188,8 @@ impl BgTasks {
             || self.background_agent_status.is_some()
             || self.background_agent_cleanup.is_some()
             || self.one_shot_repo_agent.is_some()
+            || self.agent_prompt_targets.is_some()
+            || self.agent_prompt_send.is_some()
             || self.local_reload.is_some()
             || self.ci_annotations.is_some()
             || self.toggle_draft.is_some()

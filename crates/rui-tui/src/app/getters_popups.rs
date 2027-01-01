@@ -927,6 +927,10 @@ impl App {
         self.repo_agent_one_shot_prompt
     }
 
+    pub(crate) fn agent_prompt_send_state(&self) -> Option<&super::run_agent::SendPromptState> {
+        self.agent_prompt_send_state.as_ref()
+    }
+
     pub(crate) fn one_shot_repo_agent_running(&self) -> bool {
         self.one_shot_repo_agent_running
     }

@@ -48,7 +48,17 @@ command = ["codex"] # optional: passed after `--` to `launch` and used for `bp`
 - `<cmd...> launch --identity <id> --kind <pr|worktree|repo> --cwd <dir> [--branch <b>] [--owner <o>] [--repo <r>] [--pr <n>] --system-prompt <text> [--prompt <text>] [--mcp-config <json>] [-- <agent_argv...>]` — optional JSON stdout `{"identity": "...", "created": true, "initial_prompt_error": null}` (also sets `RUI_AGENT_*` env vars)
 - `<cmd...> attach-target --identity <id>` — prints JSON `{"program": "...", "args": [...], "cwd": "...", "session_key": "..."}`
 - `<cmd...> logs --identity <id>` — prints recent output text
+- `<cmd...> send-prompt --identity <id> --prompt <text>` — sends a prompt to a running session (also sets `RUI_AGENT_IDENTITY` and `RUI_AGENT_PROMPT` env vars)
 - `<cmd...> stop --identity <id>` — exits 0 on success
+
+## Sending Prompts with Screen Context (`bm`)
+
+Press `bm` on the PR list or review screen (including `--local` mode) to send a prompt to a running background Agent with the current screen context attached in a `<rui_context>` block:
+
+- **Diff view**: includes the PR or local diff metadata, file path, enclosing symbol scope, and either the selected line range (`Space`) or cursor line with diff signs and line numbers (or the inline review comment thread when the cursor is on a thread).
+- **File list / Overview / PR list**: includes the selected file or directory, PR description excerpt, or selected/marked PRs.
+- **Target selection**: defaults to the currently visible embedded Agent panel, then an Agent running in the current checkout/PR, then the repo Agent; press `Tab` / `Shift+Tab` inside the popup to switch between running Agents. In `--local` mode, `rui` discovers running background sessions on demand when `bm` is opened.
+- **Delivery**: works headlessly on `rex` (via `com.superlogical.terminal.input`), `tmux` (via bracketed `paste-buffer -p` + `Enter`), and `command` (`send-prompt`). On the native `claude` backend, open the Agent panel (`ba`) first so `rui` can deliver input through the attached terminal.
 
 ## Agent List (`Tab` / `bl`) & Worktrees (`n` / `N`)
 

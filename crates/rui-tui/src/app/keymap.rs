@@ -792,6 +792,13 @@ const HELP_LIST: &[HelpEntry] = &[
     .with_command(&[pk('b'), pk('p')]),
     entry(
         HelpCategory::Agents,
+        "bm",
+        "Send prompt with screen context to running Agent",
+        "claude ai message prompt context send",
+    )
+    .with_command(&[pk('b'), pk('m')]),
+    entry(
+        HelpCategory::Agents,
         "H / bh",
         "View Agent notification history",
         "messages alerts notify",
@@ -1264,6 +1271,13 @@ const HELP_REVIEW_FILE_LIST: &[HelpEntry] = &[
         "claude ai repository assistant prompt once",
     )
     .with_command(&[pk('b'), pk('p')]),
+    entry(
+        HelpCategory::Agents,
+        "bm",
+        "Send prompt with screen context to running Agent",
+        "claude ai message prompt context lines send",
+    )
+    .with_command(&[pk('b'), pk('m')]),
     gh_entry(
         HelpCategory::Agents,
         "H / bh",
@@ -1913,6 +1927,13 @@ const HELP_REVIEW_DIFF: &[HelpEntry] = &[
         "claude ai repository assistant prompt once",
     )
     .with_command(&[pk('b'), pk('p')]),
+    entry(
+        HelpCategory::Agents,
+        "bm",
+        "Send prompt with screen context to running Agent",
+        "claude ai message prompt context lines send",
+    )
+    .with_command(&[pk('b'), pk('m')]),
     gh_entry(
         HelpCategory::Agents,
         "H / bh",
@@ -2031,7 +2052,7 @@ const LIST_JUMP: [KeyHint; 4] = [
     },
 ];
 
-const LIST_AGENT: [KeyHint; 6] = [
+const LIST_AGENT: [KeyHint; 7] = [
     KeyHint {
         keys: "a",
         desc: "agent/open",
@@ -2051,6 +2072,10 @@ const LIST_AGENT: [KeyHint; 6] = [
     KeyHint {
         keys: "p",
         desc: "repo Agent once",
+    },
+    KeyHint {
+        keys: "m",
+        desc: "send prompt",
     },
     KeyHint {
         keys: "h",
@@ -2174,7 +2199,7 @@ const REVIEW_FILE_JUMP: [KeyHint; 8] = [
     },
 ];
 
-const REVIEW_AGENT: [KeyHint; 7] = [
+const REVIEW_AGENT: [KeyHint; 8] = [
     KeyHint {
         keys: "a",
         desc: "agent/open",
@@ -2194,6 +2219,10 @@ const REVIEW_AGENT: [KeyHint; 7] = [
     KeyHint {
         keys: "p",
         desc: "repo Agent once",
+    },
+    KeyHint {
+        keys: "m",
+        desc: "send prompt",
     },
     KeyHint {
         keys: "h",
@@ -2625,7 +2654,7 @@ impl App {
             hints.retain(|hint| hint.keys != "c");
         }
         if prefix == PendingPrefix::Agent {
-            hints.retain(|hint| hint.keys == "a");
+            hints.retain(|hint| matches!(hint.keys, "a" | "m"));
         }
 
         hints
@@ -3193,7 +3222,7 @@ mod tests {
 
         let agent = app.available_prefix_hints(PendingPrefix::Agent);
         let agent_keys: Vec<_> = agent.iter().map(|hint| hint.keys).collect();
-        assert_eq!(agent_keys, ["a"]);
+        assert_eq!(agent_keys, ["a", "m"]);
 
         let entries = app.available_help_entries();
         for gh_key in [

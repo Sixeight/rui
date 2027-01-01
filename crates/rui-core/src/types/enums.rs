@@ -74,7 +74,7 @@ impl CiFilter {
         Self(set)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
     pub fn from_states(states: &[CiState]) -> Self {
         Self(states.iter().copied().collect())
     }
@@ -100,7 +100,7 @@ impl CiFilter {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
     pub fn next(&self) -> Self {
         use CiState::*;
         if self.is_all() {
@@ -116,7 +116,7 @@ impl CiFilter {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
     pub fn label(&self) -> String {
         if self.is_all() {
             return "all".to_string();
@@ -475,7 +475,7 @@ pub enum DraftFilter {
 }
 
 impl DraftFilter {
-    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
     pub fn label(self) -> &'static str {
         match self {
             DraftFilter::All => "all",

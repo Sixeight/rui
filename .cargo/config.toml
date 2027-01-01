@@ -1,0 +1,3 @@
+[env]
+# Share one optimized libghostty-vt prebuilt artifact across dev, test, release, and worktrees.
+LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseFast"

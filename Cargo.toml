@@ -22,7 +22,7 @@ resolver = "3"
 
 [workspace.dependencies]
 tempfile = "3.26.0"
-mat = { git = "https://github.com/Sixeight/mat", rev = "26b53e6a695435ccba7f901654d9eba585b80bf5", default-features = false }
+mat = { git = "https://github.com/Sixeight/mat", rev = "26b53e6a695435ccba7f901654d9eba585b80bf5", default-features = false, features = ["test-support"] }
 ratatui = "0.29"
 crossterm = { version = "0.28", features = ["event-stream"] }
 notify = "6.1.1"
@@ -47,7 +47,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["registry"] }
 tracing-opentelemetry = "0.34"
 opentelemetry = "0.33"
-opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio"] }
+opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio", "testing"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["grpc-tonic", "trace", "metrics"] }
 tree-sitter = "0.26"
 tree-sitter-rust = "0.24"
@@ -58,10 +58,10 @@ tree-sitter-python = "0.25"
 git-waku = { git = "https://github.com/Sixeight/waku", tag = "v0.1.0" }
 tui-textarea = { version = "0.7", default-features = false, features = ["crossterm"] }
 ansi-to-tui = "7"
-zip = { version = "9.10", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 time = { version = "0.3.54", features = ["local-offset", "formatting", "parsing"] }
 libc = "0.2"
-proptest = "1"
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 
 [features]
@@ -85,9 +85,14 @@ tracing.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 opt-level = 3
-lto = true
-codegen-units = 1
+lto = "thin"
 strip = true
 panic = "abort"

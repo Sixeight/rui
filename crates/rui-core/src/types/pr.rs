@@ -292,7 +292,7 @@ impl PullRequest {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 impl PullRequest {
     /// Minimal PR carrying only an identity — enough for tests that care about
     /// which PR a piece of state belongs to.

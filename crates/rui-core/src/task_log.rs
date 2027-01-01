@@ -177,7 +177,6 @@ impl TaskLog {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     fn clear_assuming_gate(&self) {
         let mut inner = self.lock();
         inner.open.clear();
@@ -234,7 +233,7 @@ impl Drop for Gate {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub fn with_test_log(test: impl FnOnce()) {
     struct ClearOnDrop;
     impl Drop for ClearOnDrop {

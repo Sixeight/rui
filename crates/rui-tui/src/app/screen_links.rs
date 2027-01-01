@@ -115,7 +115,7 @@ impl ScreenLinkMap {
 
             let row_start = row_idx * width;
             for cell in &content[row_start..row_start + width] {
-                if cell.skip {
+                if cell.diff_option == ratatui::buffer::CellDiffOption::Skip {
                     self.col_to_byte.push(last_char_byte as u32);
                     self.is_link_styled.push(last_link_styled);
                     self.is_boundary_cell.push(last_boundary);

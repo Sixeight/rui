@@ -8,6 +8,7 @@ use ratatui::{
 };
 use syntect::{easy::HighlightLines, highlighting::Theme, parsing::SyntaxSet};
 
+#[allow(hidden_glob_reexports)]
 use crate::ui::theme::{self, ThemeMode};
 
 pub(crate) mod details;

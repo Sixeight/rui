@@ -341,7 +341,7 @@ impl App {
                             };
                             popup = SectionPopup::new(SectionMode::Create(targets, list_position));
                             textarea_set(&mut popup.input, &text);
-                            popup.input.move_cursor(tui_textarea::CursorMove::End);
+                            popup.input.move_cursor(ratatui_textarea::CursorMove::End);
                         }
                         action => {
                             if let SectionMode::Actions(name) = &popup.mode {
@@ -351,7 +351,7 @@ impl App {
                                         popup =
                                             SectionPopup::new(SectionMode::Rename(name.clone()));
                                         textarea_set(&mut popup.input, &name);
-                                        popup.input.move_cursor(tui_textarea::CursorMove::End);
+                                        popup.input.move_cursor(ratatui_textarea::CursorMove::End);
                                     }
                                     Choice::IssueUrl => {
                                         popup =
@@ -360,7 +360,7 @@ impl App {
                                             &mut popup.input,
                                             self.pr_groups.issue_url(&name).unwrap_or(""),
                                         );
-                                        popup.input.move_cursor(tui_textarea::CursorMove::End);
+                                        popup.input.move_cursor(ratatui_textarea::CursorMove::End);
                                     }
                                     Choice::Delete => {
                                         popup = SectionPopup::new(SectionMode::Delete(name))

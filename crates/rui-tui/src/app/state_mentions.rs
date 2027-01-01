@@ -4,7 +4,7 @@ impl App {
     /// Returns the comment text and the cursor's byte offset.
     fn comment_text_and_byte_pos(&self) -> (String, usize) {
         let full = textarea_text(&self.comment);
-        let (row, col) = self.comment.cursor();
+        let ratatui_textarea::DataCursor(row, col) = self.comment.cursor();
         let row_byte_start: usize = full.split('\n').take(row).map(|l| l.len() + 1).sum();
         let current_line = full.split('\n').nth(row).unwrap_or("");
         let col_bytes = current_line
@@ -99,7 +99,7 @@ impl App {
             .unwrap_or(&new_text[..new_cursor_byte]);
         let cursor_col_chars = last_line.chars().count();
         let cursor_row = new_text[..new_cursor_byte].matches('\n').count();
-        self.comment.move_cursor(tui_textarea::CursorMove::Jump(
+        self.comment.move_cursor(ratatui_textarea::CursorMove::Jump(
             cursor_row as u16,
             cursor_col_chars as u16,
         ));

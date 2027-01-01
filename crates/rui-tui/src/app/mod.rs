@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ratatui_image::picker::Picker;
-use tui_textarea::TextArea;
+use ratatui_textarea::TextArea;
 
 use anyhow::Result;
 use syntect::highlighting::Theme;

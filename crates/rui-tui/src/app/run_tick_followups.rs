@@ -1226,7 +1226,9 @@ mod tests {
             owner: "owner".to_string(),
             repo: "repo".to_string(),
         });
-        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
+        #[allow(deprecated)]
+        let picker = Picker::from_fontsize((8, 16).into());
+        app.images.picker = Some(Some(picker));
         app
     }
 

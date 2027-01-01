@@ -68,7 +68,8 @@ impl App {
     }
 
     pub fn comment_cursor(&self) -> (usize, usize) {
-        self.comment.cursor()
+        let cursor = self.comment.cursor();
+        (cursor.0, cursor.1)
     }
 
     pub fn comment_target(&self) -> &CommentTarget {
@@ -137,7 +138,8 @@ impl App {
     }
 
     pub fn submit_body_cursor(&self) -> (usize, usize) {
-        self.submit_state.body.cursor()
+        let cursor = self.submit_state.body.cursor();
+        (cursor.0, cursor.1)
     }
 
     pub fn submit_event(&self) -> ReviewEvent {
@@ -477,7 +479,8 @@ impl App {
     }
 
     pub fn merge_body_cursor(&self) -> (usize, usize) {
-        self.merge_state.body.cursor()
+        let cursor = self.merge_state.body.cursor();
+        (cursor.0, cursor.1)
     }
 
     pub fn merge_method(&self) -> MergeMethod {
@@ -945,7 +948,8 @@ impl App {
     }
 
     pub(crate) fn agent_instruction_cursor(&self) -> (usize, usize) {
-        self.agent_instruction.cursor()
+        let cursor = self.agent_instruction.cursor();
+        (cursor.0, cursor.1)
     }
 
     pub(crate) fn file_list_scroll(&self) -> usize {

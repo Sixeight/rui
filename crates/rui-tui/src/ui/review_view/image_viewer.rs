@@ -50,10 +50,10 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
     match state {
         ImageState::Loaded(image) if picker.protocol_type() == ProtocolType::Kitty => {
             let font_size = picker.font_size();
-            let mut zoom_picker = ratatui_image::picker::Picker::from_fontsize((
-                (font_size.0 / 2).max(1),
-                (font_size.1 / 2).max(1),
-            ));
+            #[allow(deprecated)]
+            let mut zoom_picker = ratatui_image::picker::Picker::from_fontsize(
+                ((font_size.width / 2).max(1), (font_size.height / 2).max(1)).into(),
+            );
             zoom_picker.set_protocol_type(ProtocolType::Kitty);
             if image.render(
                 frame,
@@ -67,13 +67,10 @@ pub(super) fn draw(frame: &mut Frame, app: &App) {
             }
         }
         ImageState::Loaded(image) => {
-            let protocol = image.protocol_mut(picker);
-            let background = protocol.background_color();
-            protocol.resize_encode_render(
-                &Resize::Scale(None),
-                background,
+            frame.render_stateful_widget(
+                ratatui_image::StatefulImage::new().resize(Resize::Scale(None)),
                 image_area,
-                frame.buffer_mut(),
+                image.protocol_mut(picker),
             );
             app.mark_image_rendered(&url);
         }

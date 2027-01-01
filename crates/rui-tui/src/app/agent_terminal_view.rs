@@ -95,7 +95,7 @@ fn write_empty_cell(target: &mut RatatuiCell, style: ResolvedStyle) {
     target.fg = style.fg;
     target.bg = style.bg;
     target.modifier = style.modifier;
-    target.skip = false;
+    target.set_diff_option(ratatui::buffer::CellDiffOption::None);
 }
 
 #[inline]
@@ -349,7 +349,7 @@ fn decode_row(
                 target.fg = default_style.fg;
                 target.bg = default_style.bg;
                 target.modifier = Modifier::empty();
-                target.skip = false;
+                target.set_diff_option(ratatui::buffer::CellDiffOption::None);
                 write_codepoint(target, cp);
                 prev_simple = Some((raw_cell, x));
             }
@@ -394,16 +394,16 @@ fn decode_row(
                 if target.symbol() != " " {
                     target.set_symbol(" ");
                 }
-                target.skip = true;
+                target.set_diff_option(ratatui::buffer::CellDiffOption::Skip);
             }
             CellWide::SpacerHead => {
                 if target.symbol() != " " {
                     target.set_symbol(" ");
                 }
-                target.skip = false;
+                target.set_diff_option(ratatui::buffer::CellDiffOption::None);
             }
             CellWide::Narrow | CellWide::Wide => {
-                target.skip = false;
+                target.set_diff_option(ratatui::buffer::CellDiffOption::None);
                 match content_tag {
                     CellContentTag::Codepoint => {
                         write_codepoint(target, raw_cell.codepoint()?);
@@ -477,7 +477,10 @@ mod tests {
             Some((11, 1))
         );
         assert_eq!(buffer[(5, 1)].symbol(), "r");
-        assert!(!buffer[(6, 1)].skip);
+        assert_ne!(
+            buffer[(6, 1)].diff_option,
+            ratatui::buffer::CellDiffOption::Skip
+        );
     }
 
     #[test]
@@ -553,7 +556,7 @@ mod tests {
                 );
                 match cell.raw_cell().unwrap().wide().unwrap() {
                     CellWide::SpacerTail => {
-                        target.set_skip(true);
+                        target.set_diff_option(ratatui::buffer::CellDiffOption::Skip);
                     }
                     CellWide::SpacerHead => {}
                     _ => {

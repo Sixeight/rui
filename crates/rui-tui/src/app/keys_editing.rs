@@ -11,7 +11,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// mean the same thing either way — those stay with `TextArea`.
 pub(super) fn apply_visual_move(ta: &mut TextArea<'static>, width: usize, key: KeyEvent) -> bool {
     use crate::ui::review_view::{VisualMove, visual_move};
-    use tui_textarea::CursorMove;
+    use ratatui_textarea::CursorMove;
 
     let ctrl = key.modifiers == KeyModifiers::CONTROL;
     let movement = match key.code {
@@ -30,7 +30,8 @@ pub(super) fn apply_visual_move(ta: &mut TextArea<'static>, width: usize, key: K
         _ => return false,
     };
 
-    let (row, col) = visual_move(ta.lines(), ta.cursor(), width, movement, None);
+    let cursor = ta.cursor();
+    let (row, col) = visual_move(ta.lines(), (cursor.0, cursor.1), width, movement, None);
     ta.move_cursor(CursorMove::Jump(
         row.try_into().unwrap_or(u16::MAX),
         col.try_into().unwrap_or(u16::MAX),
@@ -796,11 +797,11 @@ mod tests {
         textarea_set(&mut app.merge_state.body, &long);
         app.merge_state
             .body
-            .move_cursor(tui_textarea::CursorMove::Jump(0, 0));
+            .move_cursor(ratatui_textarea::CursorMove::Jump(0, 0));
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
 
-        let (row, col) = app.merge_state.body.cursor();
+        let ratatui_textarea::DataCursor(row, col) = app.merge_state.body.cursor();
         assert_eq!(row, 0, "Down left the only logical line");
         assert!(col > 0, "Down did not advance to the next wrapped row");
     }
@@ -827,11 +828,11 @@ mod tests {
         textarea_set(&mut app.merge_state.body, &long);
         app.merge_state
             .body
-            .move_cursor(tui_textarea::CursorMove::Jump(0, 0));
+            .move_cursor(ratatui_textarea::CursorMove::Jump(0, 0));
 
         app.handle_merge_popup_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
 
-        let (_, col) = app.merge_state.body.cursor();
+        let ratatui_textarea::DataCursor(_, col) = app.merge_state.body.cursor();
         assert!(col > 0 && col < long.chars().count(), "End jumped to {col}");
     }
 

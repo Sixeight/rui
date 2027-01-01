@@ -1,4 +1,4 @@
-use tui_textarea::TextArea;
+use ratatui_textarea::TextArea;
 
 #[derive(Debug, Clone)]
 pub struct CompletionState {
@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn word_at_cursor_single_word() {
         let mut ta = TextArea::new(vec!["hello".to_string()]);
-        ta.move_cursor(tui_textarea::CursorMove::Jump(0, 3));
+        ta.move_cursor(ratatui_textarea::CursorMove::Jump(0, 3));
         let s = SearchState {
             text: ta,
             ..Default::default()
@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn word_at_cursor_first_word() {
         let mut ta = TextArea::new(vec!["label:bug fix".to_string()]);
-        ta.move_cursor(tui_textarea::CursorMove::Jump(0, 5));
+        ta.move_cursor(ratatui_textarea::CursorMove::Jump(0, 5));
         let s = SearchState {
             text: ta,
             ..Default::default()
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn word_at_cursor_second_word() {
         let mut ta = TextArea::new(vec!["label:bug fix".to_string()]);
-        ta.move_cursor(tui_textarea::CursorMove::Jump(0, 11));
+        ta.move_cursor(ratatui_textarea::CursorMove::Jump(0, 11));
         let s = SearchState {
             text: ta,
             ..Default::default()
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn word_at_cursor_at_boundary() {
         let mut ta = TextArea::new(vec!["a b".to_string()]);
-        ta.move_cursor(tui_textarea::CursorMove::Jump(0, 2));
+        ta.move_cursor(ratatui_textarea::CursorMove::Jump(0, 2));
         let s = SearchState {
             text: ta,
             ..Default::default()
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn word_at_cursor_at_end() {
         let mut ta = TextArea::new(vec!["label:bug".to_string()]);
-        ta.move_cursor(tui_textarea::CursorMove::End);
+        ta.move_cursor(ratatui_textarea::CursorMove::End);
         let s = SearchState {
             text: ta,
             ..Default::default()
@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn word_at_cursor_cursor_at_space() {
         let mut ta = TextArea::new(vec!["a b".to_string()]);
-        ta.move_cursor(tui_textarea::CursorMove::Jump(0, 1));
+        ta.move_cursor(ratatui_textarea::CursorMove::Jump(0, 1));
         let s = SearchState {
             text: ta,
             ..Default::default()

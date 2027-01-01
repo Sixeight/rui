@@ -152,8 +152,16 @@ pub(crate) fn render_text_input(
                 } else {
                     text_style
                 };
-                spans.push(Span::styled(ch.to_string(), style));
-                col += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                // ratatui 0.30 strips control chars (including '\t') in
+                // Buffer::set_stringn; render them as a single space to match
+                // `text_input::char_width`.
+                let display = if ch.is_control() {
+                    " ".to_string()
+                } else {
+                    ch.to_string()
+                };
+                spans.push(Span::styled(display, style));
+                col += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
             }
             // A caret past the last char has no cell of its own to invert.
             if caret.is_some_and(|c| c >= col) {

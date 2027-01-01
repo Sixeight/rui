@@ -1024,7 +1024,9 @@ mod tests {
     #[test]
     fn an_in_flight_url_is_not_fetched_twice_even_if_its_entry_is_evicted() {
         let mut app = test_app();
-        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
+        #[allow(deprecated)]
+        let picker = Picker::from_fontsize((8, 16).into());
+        app.images.picker = Some(Some(picker));
         app.images
             .cache
             .borrow_mut()
@@ -1051,7 +1053,9 @@ mod tests {
     #[test]
     fn a_failed_image_waits_for_its_retry_tick() {
         let mut app = test_app();
-        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
+        #[allow(deprecated)]
+        let picker = Picker::from_fontsize((8, 16).into());
+        app.images.picker = Some(Some(picker));
         let url = "https://example.com/a.png";
         app.images
             .cache
@@ -1070,7 +1074,8 @@ mod tests {
     #[test]
     fn an_image_the_frame_did_not_draw_loses_its_transmitted_state() {
         let app = test_app();
-        let picker = Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let picker = Picker::from_fontsize((8, 16).into());
         let drawn = "https://example.com/drawn.png".to_string();
         let hidden = "https://example.com/hidden.png".to_string();
 
@@ -1168,7 +1173,9 @@ mod tests {
     #[test]
     fn loading_entries_do_not_evict_loaded_images() {
         let mut app = test_app();
-        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
+        #[allow(deprecated)]
+        let picker = Picker::from_fontsize((8, 16).into());
+        app.images.picker = Some(Some(picker));
         let loaded_url = "https://example.com/loaded.png";
         app.images.cache.borrow_mut().insert(
             loaded_url.to_string(),
@@ -1190,7 +1197,9 @@ mod tests {
     #[test]
     fn rendered_images_are_protected_from_byte_budget_eviction() {
         let mut app = test_app();
-        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
+        #[allow(deprecated)]
+        let picker = Picker::from_fontsize((8, 16).into());
+        app.images.picker = Some(Some(picker));
         // Two 10x10 RGBA8 images = 800 bytes total; budget fits only one.
         app.images.cache.borrow_mut().set_limits_for_test(500, 64);
 
@@ -1233,7 +1242,9 @@ mod tests {
     #[test]
     fn offscreen_fetch_is_skipped_when_image_cache_is_at_budget() {
         let mut app = test_app();
-        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
+        #[allow(deprecated)]
+        let picker = Picker::from_fontsize((8, 16).into());
+        app.images.picker = Some(Some(picker));
         app.images.cache.borrow_mut().set_limits_for_test(400, 64);
         app.images.cache.borrow_mut().insert(
             "https://example.com/full.png".to_string(),
@@ -1253,7 +1264,9 @@ mod tests {
     #[test]
     fn drain_image_fetch_queue_respects_limit_and_deduplicates() {
         let mut app = test_app();
-        app.images.picker = Some(Some(Picker::from_fontsize((8, 16))));
+        #[allow(deprecated)]
+        let picker = Picker::from_fontsize((8, 16).into());
+        app.images.picker = Some(Some(picker));
         for i in 0..10 {
             app.request_image_fetch(&format!("https://example.com/{i}.png"));
         }

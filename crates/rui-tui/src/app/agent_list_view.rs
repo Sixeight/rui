@@ -593,9 +593,10 @@ impl App {
                 Paragraph::new("Branch name:").style(theme::muted()),
                 input[0],
             );
+            let cursor = form.branch.cursor();
             crate::ui::review_view::render_text_input(
                 &textarea_text(&form.branch),
-                form.branch.cursor(),
+                (cursor.0, cursor.1),
                 input[1],
                 frame,
                 true,

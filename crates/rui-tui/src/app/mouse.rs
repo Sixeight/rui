@@ -461,7 +461,7 @@ mod tests {
             let mut col_starts = Vec::new();
             for x in area.x..area.right() {
                 let cell = &buffer[(x, y)];
-                if cell.skip {
+                if cell.diff_option == ratatui::buffer::CellDiffOption::Skip {
                     continue;
                 }
                 col_starts.push((row_text.len(), x));

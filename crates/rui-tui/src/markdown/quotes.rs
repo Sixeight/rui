@@ -345,6 +345,7 @@ fn render_plain_lines(
             repo_base_url: Some(repo_base_url),
             highlighted_lines,
             highlight_style,
+            ..RenderOptions::default()
         },
     );
     restyle_markdown_lines(&mut lines, bg, syntax_ctx, in_blockquote);

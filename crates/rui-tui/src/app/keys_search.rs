@@ -61,7 +61,10 @@ impl App {
                         let cursor_chars = new_query[..new_end].chars().count();
                         self.search
                             .text
-                            .move_cursor(tui_textarea::CursorMove::Jump(0, cursor_chars as u16));
+                            .move_cursor(ratatui_textarea::CursorMove::Jump(
+                                0,
+                                cursor_chars as u16,
+                            ));
                         if let Some(ref mut completion) = self.search.completion {
                             completion.word_end = new_end;
                         }

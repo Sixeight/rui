@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ratatui_image::picker::Picker;
-use tui_textarea::TextArea;
+use ratatui_textarea::TextArea;
 
 use crate::definition::{DefinitionIndex, SymbolOutline};
 use crate::types::{CommentSortKey, MergeFocus, MergeMethod, ReviewEvent, SortDir, SubmitFocus};

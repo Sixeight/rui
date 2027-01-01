@@ -773,7 +773,7 @@ mod tests {
         app.pull_requests = vec![closed, make_pr(2, ReviewState::Mine)];
         set_agent_state(&mut app, 1, "blocked");
         set_agent_state(&mut app, 2, "blocked");
-        app.search.text = tui_textarea::TextArea::from(["PR 1"]);
+        app.search.text = ratatui_textarea::TextArea::from(["PR 1"]);
 
         assert!(app.compute_visible_prs().is_empty());
     }

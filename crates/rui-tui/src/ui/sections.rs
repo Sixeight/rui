@@ -96,9 +96,10 @@ fn draw_form(frame: &mut Frame, area: Rect, popup: &SectionPopup) {
         ))),
         chunks[0],
     );
+    let cursor = popup.input.cursor();
     super::review_view::render_text_input(
         popup.text(),
-        popup.input.cursor(),
+        (cursor.0, cursor.1),
         chunks[1],
         frame,
         true,

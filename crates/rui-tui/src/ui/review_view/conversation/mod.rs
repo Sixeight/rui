@@ -111,15 +111,19 @@ fn loaded_image_slot_rows(
 
     let area = image_fit_area(0, 0, width);
     let height = match picker.protocol_type() {
-        ProtocolType::Kitty => loaded
-            .kitty_placement(picker.font_size(), area, terminal_is_tmux())
-            .map(|(placement, _, _)| placement.height),
+        ProtocolType::Kitty => {
+            let font_size = picker.font_size();
+            loaded
+                .kitty_placement(
+                    (font_size.width, font_size.height),
+                    area,
+                    terminal_is_tmux(),
+                )
+                .map(|(placement, _, _)| placement.height)
+        }
         _ => {
             let protocol = loaded.protocol_mut(picker);
-            protocol
-                .needs_resize(&Resize::Fit(None), area)
-                .map(|placement| placement.height)
-                .or_else(|| Some(protocol.area().height))
+            Some(protocol.size_for(Resize::Fit(None), area.as_size()).height)
         }
     };
 
@@ -441,7 +445,8 @@ mod tests {
             owner: "owner".into(),
             repo: "repo".into(),
         });
-        let mut picker = Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
         picker.set_protocol_type(ProtocolType::Halfblocks);
         app.set_image_picker(picker);
         for url in urls {
@@ -512,7 +517,8 @@ mod tests {
         app.handle_key_for_test(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
         assert_eq!(app.diff_focus(), DiffFocus::DiffContent);
 
-        let mut picker = Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
         picker.set_protocol_type(ProtocolType::Halfblocks);
         app.set_image_picker(picker);
 
@@ -577,7 +583,8 @@ mod tests {
 
     #[test]
     fn a_small_loaded_kitty_image_uses_its_fitted_height() {
-        let mut picker = Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
         picker.set_protocol_type(ProtocolType::Kitty);
         let mut loaded = crate::app::LoadedImage::new(image::DynamicImage::new_rgba8(80, 20));
 
@@ -586,7 +593,8 @@ mod tests {
 
     #[test]
     fn a_small_loaded_halfblock_image_uses_its_fitted_height() {
-        let mut picker = Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
         picker.set_protocol_type(ProtocolType::Halfblocks);
         let mut loaded = crate::app::LoadedImage::new(image::DynamicImage::new_rgba8(80, 20));
 
@@ -595,7 +603,8 @@ mod tests {
 
     #[test]
     fn a_large_loaded_image_keeps_the_slot_height_cap() {
-        let mut picker = Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
         picker.set_protocol_type(ProtocolType::Kitty);
         let mut loaded = crate::app::LoadedImage::new(image::DynamicImage::new_rgba8(1280, 720));
 
@@ -613,7 +622,8 @@ mod tests {
             owner: "owner".into(),
             repo: "repo".into(),
         });
-        let mut picker = Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
         picker.set_protocol_type(ProtocolType::Kitty);
         app.set_image_picker(picker);
         let url = "https://example.com/image.png".to_string();
@@ -1784,7 +1794,8 @@ mod tests {
             owner: "owner".into(),
             repo: "repo".into(),
         });
-        let mut picker = Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
         picker.set_protocol_type(ProtocolType::Halfblocks);
         app.set_image_picker(picker);
         for url in &urls {

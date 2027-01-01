@@ -80,7 +80,7 @@ pub(super) fn cycle_snippet(ta: &mut TextArea<'static>, prefixes: &[&str], rever
     let new_prefix = prefixes[next_idx];
     let new_text = format!("{}{}", new_prefix, &text[old_prefix_len..]);
     textarea_set(ta, &new_text);
-    ta.move_cursor(tui_textarea::CursorMove::Jump(
+    ta.move_cursor(ratatui_textarea::CursorMove::Jump(
         0,
         new_prefix.chars().count() as u16,
     ));
@@ -298,7 +298,7 @@ mod tests {
 
     fn make_ta(text: &str) -> TextArea<'static> {
         let mut ta = TextArea::new(vec![text.to_string()]);
-        ta.move_cursor(tui_textarea::CursorMove::End);
+        ta.move_cursor(ratatui_textarea::CursorMove::End);
         ta
     }
 
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(textarea_text(&snippet_reverse), "[praise] ");
 
         let mut snippet_body = make_ta("[nit] fix this");
-        snippet_body.move_cursor(tui_textarea::CursorMove::Jump(0, "[nit] ".len() as u16));
+        snippet_body.move_cursor(ratatui_textarea::CursorMove::Jump(0, "[nit] ".len() as u16));
         cycle_snippet(&mut snippet_body, TEST_PREFIXES, false);
         assert_eq!(textarea_text(&snippet_body), "[suggestion] fix this");
 

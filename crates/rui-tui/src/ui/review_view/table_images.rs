@@ -177,7 +177,8 @@ mod tests {
             owner: "owner".into(),
             repo: "repo".into(),
         });
-        let mut picker = Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
         picker.set_protocol_type(ProtocolType::Kitty);
         app.set_image_picker(picker);
         for url in ["before.png", "after.png"] {
@@ -268,7 +269,8 @@ mod tests {
             owner: "owner".into(),
             repo: "repo".into(),
         });
-        let mut picker = Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
         picker.set_protocol_type(ProtocolType::Kitty);
         app.set_image_picker(picker);
 
@@ -344,7 +346,8 @@ mod tests {
             owner: "owner".into(),
             repo: "repo".into(),
         });
-        let mut picker = ratatui_image::picker::Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let mut picker = ratatui_image::picker::Picker::from_fontsize((8, 16).into());
         picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
         app.set_image_picker(picker);
 
@@ -395,7 +398,8 @@ mod tests {
             owner: "owner".into(),
             repo: "repo".into(),
         });
-        let mut picker = ratatui_image::picker::Picker::from_fontsize((8, 16));
+        #[allow(deprecated)]
+        let mut picker = ratatui_image::picker::Picker::from_fontsize((8, 16).into());
         picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
         app.set_image_picker(picker);
 

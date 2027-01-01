@@ -2254,7 +2254,7 @@ mod tests {
     fn render_text_input_spends_one_cell_on_a_tab() {
         let (rows, cursor) = render_text_input_rows("\tabc", (0, 4), Rect::new(0, 0, 6, 2));
 
-        assert_eq!(rows[0], "\tabc  ");
+        assert_eq!(rows[0], " abc  ");
         assert_eq!(cursor, Position::new(4, 0));
     }
 

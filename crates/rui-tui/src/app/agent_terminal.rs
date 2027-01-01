@@ -2270,7 +2270,7 @@ mod tests {
             let text: String = buffer
                 .content
                 .iter()
-                .filter(|cell| !cell.skip)
+                .filter(|cell| cell.diff_option != ratatui::buffer::CellDiffOption::Skip)
                 .map(|cell| cell.symbol())
                 .collect();
             let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2437,7 +2437,7 @@ mod tests {
             .buffer()
             .content
             .iter()
-            .filter(|cell| !cell.skip)
+            .filter(|cell| cell.diff_option != ratatui::buffer::CellDiffOption::Skip)
             .map(|cell| cell.symbol())
             .collect();
         assert!(text.contains("test agent"));
@@ -2600,7 +2600,7 @@ mod tests {
             .buffer()
             .content
             .iter()
-            .filter(|cell| !cell.skip)
+            .filter(|cell| cell.diff_option != ratatui::buffer::CellDiffOption::Skip)
             .map(|cell| cell.symbol())
             .collect();
         assert!(text.contains("Mobile test PR"), "{text}");
@@ -3005,7 +3005,7 @@ mod tests {
                     let text: String = buffer
                         .content
                         .iter()
-                        .filter(|cell| !cell.skip)
+                        .filter(|cell| cell.diff_option != ratatui::buffer::CellDiffOption::Skip)
                         .map(|cell| cell.symbol())
                         .collect();
                     if text.chars().filter(|c| !c.is_whitespace()).count() > 30 {

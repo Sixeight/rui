@@ -7,7 +7,7 @@
 //! wrapping lives here as pure functions over `(text, width)` and everything
 //! else is built on top.
 //!
-//! Positions are char offsets, matching `tui_textarea::TextArea::cursor()`.
+//! Positions are char offsets, matching `ratatui_textarea::TextArea::cursor()`.
 //! Display width only enters at the last step, when a caret column is needed.
 
 use unicode_width::UnicodeWidthChar;

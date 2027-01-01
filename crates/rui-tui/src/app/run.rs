@@ -105,6 +105,7 @@ fn draw_synchronized<W: Write>(
         QueueableCommand,
         terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
     };
+    use ratatui::backend::{Backend, ClearType};
 
     terminal.begin_frame();
     let mut draw_result = terminal
@@ -112,7 +113,13 @@ fn draw_synchronized<W: Write>(
         .queue(BeginSynchronizedUpdate)
         .map(|_| ());
     if draw_result.is_ok() && clear {
-        draw_result = terminal.clear();
+        // Avoid `Terminal::clear()`, which queries cursor position via stdin
+        // (DSR) in ratatui 0.30 and races with crossterm's EventStream.
+        draw_result = terminal.backend_mut().clear_region(ClearType::All);
+        if draw_result.is_ok() {
+            terminal.swap_buffers();
+            terminal.swap_buffers();
+        }
     }
     if draw_result.is_ok() {
         draw_result = terminal.draw(draw).map(|_| ());
@@ -1823,8 +1830,14 @@ mod tests {
             let output = output.lock().unwrap().clone();
             assert!(output.starts_with(b"\x1b[?2026h"), "clear={clear}");
             assert!(output.ends_with(b"\x1b[?2026l"), "clear={clear}");
-            let clears_screen = output.windows(3).any(|seq| seq == b"\x1b[J");
+            let clears_screen = output.windows(4).any(|seq| seq == b"\x1b[2J");
             assert_eq!(clears_screen, clear);
+            if clear {
+                assert!(
+                    output.windows(5).any(|seq| seq == b"frame"),
+                    "clear=true must reset buffers and redraw unchanged cells"
+                );
+            }
         }
     }
 

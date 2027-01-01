@@ -18,7 +18,7 @@ impl App {
             if let Some(font_size) = kitty_layout {
                 // Prime Kitty's cache with normal font metrics before inline rendering resumes.
                 let _ = image.kitty_placement(
-                    font_size,
+                    (font_size.width, font_size.height),
                     ratatui::layout::Rect::new(0, 0, 1, 1),
                     in_tmux,
                 );

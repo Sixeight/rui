@@ -402,7 +402,7 @@ impl App {
         let prompt = templates[next_index].prompt.clone();
         textarea_set(&mut self.agent_instruction, &prompt);
         self.agent_instruction
-            .move_cursor(tui_textarea::CursorMove::End);
+            .move_cursor(ratatui_textarea::CursorMove::End);
     }
 
     async fn stop_merged_background_agents(&mut self, bg_tasks: &mut BgTasks) -> bool {
@@ -577,7 +577,7 @@ impl App {
         if let Some(prompt) = prompt {
             textarea_set(&mut self.agent_instruction, &prompt);
             self.agent_instruction
-                .move_cursor(tui_textarea::CursorMove::End);
+                .move_cursor(ratatui_textarea::CursorMove::End);
         }
         self.agent_instruction_popup = true;
     }

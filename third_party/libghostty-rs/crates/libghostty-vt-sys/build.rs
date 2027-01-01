@@ -38,6 +38,13 @@ impl LinkMode {
         }
     }
 
+    fn cache_key(self) -> &'static str {
+        match self {
+            Self::Dynamic => "dynamic",
+            Self::Static => "static",
+        }
+    }
+
     fn matches_library(self, target: &str, file_name: &str) -> bool {
         match self {
             Self::Dynamic => {
@@ -110,9 +117,10 @@ fn main() {
         return;
     }
 
-    if let Some(prebuilt_dir) = prebuilt_cache_dir() {
-        let optimize = zig_optimize_mode();
-        let cpu = zig_cpu_model();
+    let optimize = zig_optimize_mode();
+    let cpu = zig_cpu_model();
+    if let Some((prebuilt_dir, _explicit)) = prebuilt_cache_dir(link_mode, &target, optimize, &cpu)
+    {
         let stamp = prebuilt_stamp(link_mode, &target, optimize, &cpu);
         if try_prebuilt(&prebuilt_dir, link_mode, &target, &stamp) {
             return;
@@ -276,21 +284,124 @@ fn build_vendored(link_mode: LinkMode, target: &str) {
     );
 
     if env::var_os("GHOSTTY_SOURCE_DIR").is_none()
-        && let Some(prebuilt_dir) = prebuilt_cache_dir()
+        && let Some((prebuilt_dir, explicit)) =
+            prebuilt_cache_dir(link_mode, target, optimize, &cpu)
     {
         let stamp = prebuilt_stamp(link_mode, target, optimize, &cpu);
-        save_prebuilt(&install_prefix, &prebuilt_dir, link_mode, target, &stamp);
+        if explicit {
+            save_prebuilt(&install_prefix, &prebuilt_dir, link_mode, target, &stamp);
+        } else if let Err(error) =
+            try_save_prebuilt(&install_prefix, &prebuilt_dir, link_mode, target, &stamp)
+        {
+            println!(
+                "cargo:warning=failed to populate libghostty-vt prebuilt cache at {}: {error}",
+                prebuilt_dir.display()
+            );
+        }
     }
 
     emit_prefix_link_metadata(&install_prefix, link_mode, target);
 }
 
-fn prebuilt_cache_dir() -> Option<PathBuf> {
-    let dir = env::var_os("LIBGHOSTTY_VT_SYS_PREBUILT_DIR")?;
-    if dir.is_empty() {
-        return None;
+fn prebuilt_cache_dir(
+    link_mode: LinkMode,
+    target: &str,
+    optimize: &str,
+    cpu: &str,
+) -> Option<(PathBuf, bool)> {
+    let explicit = env::var_os("LIBGHOSTTY_VT_SYS_PREBUILT_DIR");
+    let is_explicit = explicit.as_ref().is_some_and(|dir| !dir.is_empty());
+    let default_root = if explicit.is_none() {
+        default_user_cache_root()
+    } else {
+        None
+    };
+    let dir = resolve_prebuilt_cache_dir(
+        explicit.as_deref(),
+        default_root.as_deref(),
+        link_mode,
+        target,
+        optimize,
+        cpu,
+    )?;
+    Some((dir, is_explicit))
+}
+
+fn resolve_prebuilt_cache_dir(
+    explicit: Option<&std::ffi::OsStr>,
+    default_root: Option<&Path>,
+    link_mode: LinkMode,
+    target: &str,
+    optimize: &str,
+    cpu: &str,
+) -> Option<PathBuf> {
+    if let Some(dir) = explicit {
+        if dir.is_empty() {
+            return None;
+        }
+        return Some(PathBuf::from(dir));
     }
-    Some(PathBuf::from(dir))
+
+    let root = default_root?;
+    let commit_prefix = &GHOSTTY_COMMIT[..12.min(GHOSTTY_COMMIT.len())];
+    let key = format!(
+        "{}-{}-{}-{}-{}",
+        commit_prefix,
+        sanitize_cache_component(target),
+        sanitize_cache_component(optimize),
+        sanitize_cache_component(cpu),
+        link_mode.cache_key(),
+    );
+    Some(root.join("libghostty-vt-prebuilt").join(key))
+}
+
+fn sanitize_cache_component(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn default_user_cache_root() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(dir) = env::var_os("LOCALAPPDATA")
+            && !dir.is_empty()
+        {
+            return Some(PathBuf::from(dir));
+        }
+        env::var_os("USERPROFILE")
+            .filter(|dir| !dir.is_empty())
+            .map(|home| PathBuf::from(home).join("AppData").join("Local"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(dir) = env::var_os("XDG_CACHE_HOME")
+            && !dir.is_empty()
+        {
+            return Some(PathBuf::from(dir));
+        }
+        env::var_os("HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(|home| PathBuf::from(home).join("Library").join("Caches"))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Some(dir) = env::var_os("XDG_CACHE_HOME")
+            && !dir.is_empty()
+        {
+            return Some(PathBuf::from(dir));
+        }
+        env::var_os("HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(|home| PathBuf::from(home).join(".cache"))
+    }
 }
 
 fn zig_cpu_model() -> String {
@@ -368,9 +479,28 @@ fn save_prebuilt(
     target: &str,
     stamp: &str,
 ) {
+    try_save_prebuilt(install_prefix, prebuilt_dir, link_mode, target, stamp).unwrap_or_else(
+        |error| {
+            panic!(
+                "failed to save libghostty-vt prebuilt cache at {}: {error}",
+                prebuilt_dir.display()
+            )
+        },
+    );
+}
+
+fn try_save_prebuilt(
+    install_prefix: &Path,
+    prebuilt_dir: &Path,
+    link_mode: LinkMode,
+    target: &str,
+    stamp: &str,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(prebuilt_dir)?;
     let stamp_path = prebuilt_dir.join(PREBUILT_STAMP_FILE);
     let _ = std::fs::remove_file(&stamp_path);
 
+    let pid = std::process::id();
     for src_dir in library_search_dirs(target, install_prefix) {
         if !src_dir.is_dir() {
             continue;
@@ -379,15 +509,10 @@ fn save_prebuilt(
             .strip_prefix(install_prefix)
             .expect("library search dir must live under install_prefix");
         let dst_dir = prebuilt_dir.join(rel);
-        std::fs::create_dir_all(&dst_dir)
-            .unwrap_or_else(|error| panic!("failed to create {}: {error}", dst_dir.display()));
+        std::fs::create_dir_all(&dst_dir)?;
 
-        let entries = std::fs::read_dir(&src_dir)
-            .unwrap_or_else(|error| panic!("failed to read {}: {error}", src_dir.display()));
-        for entry in entries {
-            let entry = entry.unwrap_or_else(|error| {
-                panic!("failed to read entry in {}: {error}", src_dir.display())
-            });
+        for entry in std::fs::read_dir(&src_dir)? {
+            let entry = entry?;
             let file_name = entry.file_name();
             let Some(name_str) = file_name.to_str() else {
                 continue;
@@ -397,22 +522,20 @@ fn save_prebuilt(
             }
             let from = entry.path();
             let to = dst_dir.join(&file_name);
-            std::fs::copy(&from, &to).unwrap_or_else(|error| {
-                panic!(
-                    "failed to copy {} -> {}: {error}",
-                    from.display(),
-                    to.display()
-                )
-            });
+            let tmp = dst_dir.join(format!(".{name_str}.tmp.{pid}"));
+            std::fs::copy(&from, &tmp)?;
+            std::fs::rename(&tmp, &to)?;
         }
     }
 
-    copy_dir_all(
+    try_copy_dir_all(
         &install_prefix.join("include"),
         &prebuilt_dir.join("include"),
-    );
-    std::fs::write(&stamp_path, stamp)
-        .unwrap_or_else(|error| panic!("failed to write {}: {error}", stamp_path.display()));
+    )?;
+    let tmp_stamp = prebuilt_dir.join(format!("{PREBUILT_STAMP_FILE}.tmp.{pid}"));
+    std::fs::write(&tmp_stamp, stamp)?;
+    std::fs::rename(&tmp_stamp, &stamp_path)?;
+    Ok(())
 }
 
 fn emit_prefix_link_metadata(prefix: &Path, link_mode: LinkMode, target: &str) {
@@ -680,25 +803,33 @@ fn extract_xcframework_lib(install_prefix: &Path, platform: &str) {
 
 /// Recursively copy a directory tree (merging into `dst` if it exists).
 fn copy_dir_all(src: &Path, dst: &Path) {
-    std::fs::create_dir_all(dst)
-        .unwrap_or_else(|error| panic!("failed to create {}: {error}", dst.display()));
-    let entries = std::fs::read_dir(src)
-        .unwrap_or_else(|error| panic!("failed to read {}: {error}", src.display()));
-    for entry in entries {
-        let entry = entry
-            .unwrap_or_else(|error| panic!("failed to read entry in {}: {error}", src.display()));
+    try_copy_dir_all(src, dst).unwrap_or_else(|error| {
+        panic!(
+            "failed to copy {} -> {}: {error}",
+            src.display(),
+            dst.display()
+        )
+    });
+}
+
+fn try_copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    let pid = std::process::id();
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
         let from = entry.path();
-        let to = dst.join(entry.file_name());
-        let file_type = entry
-            .file_type()
-            .unwrap_or_else(|error| panic!("failed to stat {}: {error}", from.display()));
+        let file_name = entry.file_name();
+        let to = dst.join(&file_name);
+        let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            copy_dir_all(&from, &to);
+            try_copy_dir_all(&from, &to)?;
         } else {
-            std::fs::copy(&from, &to)
-                .unwrap_or_else(|error| panic!("failed to copy {}: {error}", from.display()));
+            let tmp = dst.join(format!(".{}.tmp.{pid}", file_name.to_string_lossy()));
+            std::fs::copy(&from, &tmp)?;
+            std::fs::rename(&tmp, &to)?;
         }
     }
+    Ok(())
 }
 
 fn zig_target(target: &str) -> String {
@@ -788,6 +919,93 @@ mod tests {
             target,
             &stamp
         ));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_prebuilt_cache_dir_prefers_explicit_env_var() {
+        let dir = resolve_prebuilt_cache_dir(
+            Some(std::ffi::OsStr::new("/tmp/custom-prebuilt")),
+            Some(Path::new("/tmp/default-cache")),
+            LinkMode::Static,
+            "x86_64-unknown-linux-gnu",
+            "ReleaseFast",
+            "baseline",
+        );
+        assert_eq!(dir, Some(PathBuf::from("/tmp/custom-prebuilt")));
+    }
+
+    #[test]
+    fn resolve_prebuilt_cache_dir_disables_cache_when_explicit_env_var_is_empty() {
+        let dir = resolve_prebuilt_cache_dir(
+            Some(std::ffi::OsStr::new("")),
+            Some(Path::new("/tmp/default-cache")),
+            LinkMode::Static,
+            "x86_64-unknown-linux-gnu",
+            "ReleaseFast",
+            "baseline",
+        );
+        assert_eq!(dir, None);
+    }
+
+    #[test]
+    fn resolve_prebuilt_cache_dir_uses_keyed_default_subdir_when_unset() {
+        let release_static = resolve_prebuilt_cache_dir(
+            None,
+            Some(Path::new("/tmp/default-cache")),
+            LinkMode::Static,
+            "x86_64-unknown-linux-gnu",
+            "ReleaseFast",
+            "baseline",
+        )
+        .unwrap();
+        let debug_static = resolve_prebuilt_cache_dir(
+            None,
+            Some(Path::new("/tmp/default-cache")),
+            LinkMode::Static,
+            "x86_64-unknown-linux-gnu",
+            "Debug",
+            "baseline",
+        )
+        .unwrap();
+        let release_dynamic = resolve_prebuilt_cache_dir(
+            None,
+            Some(Path::new("/tmp/default-cache")),
+            LinkMode::Dynamic,
+            "x86_64-unknown-linux-gnu",
+            "ReleaseFast",
+            "baseline",
+        )
+        .unwrap();
+
+        assert!(release_static.starts_with("/tmp/default-cache/libghostty-vt-prebuilt"));
+        assert_ne!(release_static, debug_static);
+        assert_ne!(release_static, release_dynamic);
+    }
+
+    #[test]
+    fn try_save_prebuilt_returns_err_instead_of_panicking_on_unwritable_dest() {
+        let root = unique_temp_dir("prebuilt-unwritable");
+        let install_prefix = root.join("install");
+        let blocker_file = root.join("not-a-dir");
+
+        std::fs::create_dir_all(install_prefix.join("lib")).unwrap();
+        std::fs::create_dir_all(install_prefix.join("include/ghostty")).unwrap();
+        std::fs::write(install_prefix.join("lib/libghostty-vt.a"), b"static-lib").unwrap();
+        std::fs::write(install_prefix.join("include/ghostty/vt.h"), b"// header").unwrap();
+        std::fs::write(&blocker_file, b"file").unwrap();
+
+        let target = "x86_64-unknown-linux-gnu";
+        let stamp = prebuilt_stamp(LinkMode::Static, target, "ReleaseFast", "baseline");
+        let result = try_save_prebuilt(
+            &install_prefix,
+            &blocker_file.join("nested"),
+            LinkMode::Static,
+            target,
+            &stamp,
+        );
+        assert!(result.is_err());
 
         let _ = std::fs::remove_dir_all(&root);
     }

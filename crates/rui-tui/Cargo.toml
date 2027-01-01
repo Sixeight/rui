@@ -38,6 +38,4 @@ libc.workspace = true
 
 [dev-dependencies]
 rui-tree-sitter = { path = "../rui-tree-sitter" }
-rui-core = { path = "../rui-core", features = ["test-support"] }
-mat = { workspace = true, features = ["test-support"] }
 proptest.workspace = true

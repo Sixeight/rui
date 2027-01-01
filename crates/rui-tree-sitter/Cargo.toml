@@ -17,7 +17,7 @@ tree-sitter-go = { workspace = true, optional = true }
 tree-sitter-python = { workspace = true, optional = true }
 
 [features]
-default = ["builtins"]
+default = ["rust", "typescript", "javascript", "go", "python"]
 builtins = ["rust", "typescript", "javascript", "go", "python"]
 rust = ["dep:tree-sitter-rust"]
 typescript = ["dep:tree-sitter-typescript"]

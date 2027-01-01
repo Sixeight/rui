@@ -803,6 +803,21 @@ impl AgentTerminal {
         self.write(encode_paste(&self.terminal, text)?)
     }
 
+    pub(super) fn send_prompt(&mut self, prompt: &str) -> Result<()> {
+        let prompt = prompt.trim_end_matches(['\r', '\n']);
+        if prompt.trim().is_empty() {
+            bail!("Prompt cannot be empty");
+        }
+        let paste_bytes = encode_paste(&self.terminal, prompt)?;
+        let enter_bytes = self.encoder.encode_key(
+            &self.terminal,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        )?;
+        self.write(paste_bytes)?;
+        self.write(enter_bytes)?;
+        Ok(())
+    }
+
     fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
         let size = (cols.max(1), rows.max(1));
         if self.size != size {
@@ -1361,6 +1376,34 @@ impl super::App {
             .borrow()
             .as_ref()
             .is_some_and(|agent| agent.visible)
+    }
+
+    pub(super) fn visible_agent_identity(&self) -> Option<String> {
+        self.agent_terminal
+            .borrow()
+            .as_ref()
+            .filter(|agent| agent.visible)
+            .map(|agent| agent.title.clone())
+    }
+
+    pub(super) fn attached_agent_identity(&self) -> Option<String> {
+        self.agent_terminal
+            .borrow()
+            .as_ref()
+            .map(|agent| agent.title.clone())
+    }
+
+    pub(super) fn try_send_prompt_to_attached_pty(
+        &mut self,
+        identity: &str,
+        prompt: &str,
+    ) -> Option<Result<()>> {
+        let mut terminal = self.agent_terminal.borrow_mut();
+        let agent = terminal.as_mut()?;
+        if agent.title != identity || !matches!(agent.transport, TerminalTransport::Pty { .. }) {
+            return None;
+        }
+        Some(agent.send_prompt(prompt))
     }
 
     pub(super) fn agent_terminal_which_key_deadline(&self) -> Option<Instant> {
@@ -3936,5 +3979,21 @@ mod tests {
                 assert_eq!(writes2.try_recv().unwrap(), expected_reply);
             });
         }
+    }
+
+    #[test]
+    fn embedded_terminal_send_prompt_pastes_text_and_submits_enter() {
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args([
+            "-c",
+            "printf 'READY\\n'; IFS= read -r line; printf 'RECV:%s\\n' \"$line\"; sleep 5",
+        ]);
+        let mut agent =
+            AgentTerminal::start(command, "rui-agent-owner/repo-1".into(), 60, 8).unwrap();
+        wait_for_text(&mut agent, "READY");
+
+        agent.send_prompt("hello from rui\n").unwrap();
+        wait_for_text(&mut agent, "RECV:hello from rui");
+        assert!(agent.send_prompt("   \n").is_err());
     }
 }

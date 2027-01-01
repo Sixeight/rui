@@ -53,6 +53,7 @@ struct CommandAttachTarget {
 ///   -> optional JSON `{identity?, created?, initial_prompt_error?}`
 /// - `<cmd...> attach-target --identity <id>` -> JSON `{program, args?, cwd, session_key?}`
 /// - `<cmd...> logs --identity <id>` -> recent output text
+/// - `<cmd...> send-prompt --identity <id> --prompt <text>` -> exit 0
 /// - `<cmd...> stop --identity <id>` -> exit 0
 pub struct CommandAgentBackend {
     command: Vec<String>,
@@ -391,6 +392,27 @@ impl AgentBackend for CommandAgentBackend {
         Ok(())
     }
 
+    fn send_prompt(&self, identity: &str, prompt: &str) -> Result<()> {
+        let prompt = prompt.trim_end_matches(['\r', '\n']);
+        if prompt.trim().is_empty() {
+            bail!("Prompt cannot be empty");
+        }
+        self.run_subcommand(
+            "send-prompt",
+            &[
+                "--identity".into(),
+                identity.to_string(),
+                "--prompt".into(),
+                prompt.to_string(),
+            ],
+            &[
+                ("RUI_AGENT_IDENTITY".to_string(), identity.to_string()),
+                ("RUI_AGENT_PROMPT".to_string(), prompt.to_string()),
+            ],
+        )?;
+        Ok(())
+    }
+
     fn stop_merged_agents(
         &self,
         merged: &HashSet<String>,
@@ -485,6 +507,10 @@ case "$sub" in
     printf '%s\n' "$@" > "$root/logs-args"
     printf 'adapter log output\n'
     ;;
+  send-prompt)
+    printf '%s\n' "$@" > "$root/send-prompt-args"
+    printf '%s|%s\n' "$RUI_AGENT_IDENTITY" "$RUI_AGENT_PROMPT" > "$root/send-prompt-env"
+    ;;
   attach-target)
     printf '{"program":"/bin/sh","args":["-c","exec codex"],"cwd":"%s","session_key":"key-1"}\n' "$root"
     ;;
@@ -547,6 +573,16 @@ esac
             backend.recent_output(&identity).unwrap(),
             "adapter log output\n"
         );
+        backend.send_prompt(&identity, "review line 42\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("send-prompt-args")).unwrap(),
+            format!("--identity\n{identity}\n--prompt\nreview line 42\n")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("send-prompt-env")).unwrap(),
+            format!("{identity}|review line 42\n")
+        );
+        assert!(backend.send_prompt(&identity, "   ").is_err());
         assert_eq!(
             backend.attach_target(&identity).unwrap(),
             AgentAttachTarget::Pty {

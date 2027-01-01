@@ -144,7 +144,7 @@ Press any prefix to open the `which-key` overlay showing live state and availabl
 | `f` | Filter / visibility | `ff` file list layout, `fp` unified/split, `fb` local diff base, `fv` hide viewed, `fg` hide generated, `fw` ignore whitespace, `fo` owner, `fh` PR history |
 | `g` | Go / jump / launch | `gd` definition, `gr` references, `gs` symbol outline, `gf` editor, `gt` terminal, `gn`/`gp` clusters |
 | `v` | View | `vi` overview, `vc` CI checks, `vt` comments, `vl` commits, `vm` Markdown source/preview |
-| `b` | Agent | `ba` PR Agent, `bw` Agent window, `bl` Agent list, `br` repo Agent, `bp` one-shot repo Agent, `bh` notifications, `bs` summarize description |
+| `b` | Agent | `ba` PR Agent, `bw` Agent window, `bl` Agent list, `br` repo Agent, `bp` one-shot repo Agent, `bm` send prompt with screen context, `bh` notifications, `bs` summarize description |
 | `z` | Fold / density | `zf`/`zM`/`zR` fold section/dir, `zz`/`zt`/`zb` align, `zx`/`zX` expand/collapse context, `zs` signal density, `zi` zoom image |
 | `y` | Copy | `yy` ref/path, `yn` PR number, `yu` URL, `yb` branch, `yg` permalink |
 

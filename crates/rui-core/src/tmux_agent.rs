@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,6 +30,7 @@ struct DiscoveredTmuxSession {
     identity: String,
     cwd: PathBuf,
     state: String,
+    dead: bool,
     started_at: u64,
 }
 
@@ -199,6 +201,7 @@ impl TmuxAgentBackend {
                 identity,
                 cwd,
                 state: state.to_string(),
+                dead: pane_dead,
                 started_at,
             });
         }
@@ -550,6 +553,88 @@ impl AgentBackend for TmuxAgentBackend {
         Ok(())
     }
 
+    fn send_prompt(&self, identity: &str, prompt: &str) -> Result<()> {
+        let prompt = prompt.trim_end_matches(['\r', '\n']);
+        if prompt.trim().is_empty() {
+            bail!("Prompt cannot be empty");
+        }
+        let meta = self.load_meta();
+        let session = self
+            .find_session(&meta, identity)?
+            .context("tmux agent session is no longer available")?;
+        if session.dead {
+            bail!("tmux agent session has exited");
+        }
+        let buffer_name = format!("rui-prompt-{}-{}", std::process::id(), now_ms());
+        let mut load = Command::new(&self.tmux_program);
+        load.args([
+            "-L",
+            &self.socket_name,
+            "load-buffer",
+            "-b",
+            &buffer_name,
+            "-",
+        ])
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let mut child = match load.spawn() {
+            Ok(child) => child,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(
+                "tmux is not installed. Install tmux or choose another [agent].backend (rex, claude, command)."
+            ),
+            Err(error) => return Err(error).context("Could not load tmux prompt buffer"),
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(prompt.as_bytes())
+                .context("Could not write prompt to tmux buffer")?;
+        }
+        let load_output = child
+            .wait_with_output()
+            .context("Could not wait for tmux load-buffer")?;
+        if !load_output.status.success() {
+            bail!(
+                "tmux: {}",
+                String::from_utf8_lossy(&load_output.stderr).trim()
+            );
+        }
+
+        let mut paste = self.tmux_command();
+        paste.args([
+            "paste-buffer",
+            "-p",
+            "-d",
+            "-b",
+            &buffer_name,
+            "-t",
+            &session.tmux_name,
+        ]);
+        let paste_output = self.run_tmux(&mut paste, "Could not paste prompt into tmux agent")?;
+        if !paste_output.status.success() {
+            let mut cleanup = self.tmux_command();
+            cleanup.args(["delete-buffer", "-b", &buffer_name]);
+            let _ = cleanup.output();
+            bail!(
+                "tmux: {}",
+                String::from_utf8_lossy(&paste_output.stderr).trim()
+            );
+        }
+
+        let mut enter = self.tmux_command();
+        enter.args(["send-keys", "-t", &session.tmux_name, "Enter"]);
+        let enter_output = self.run_tmux(&mut enter, "Could not submit prompt to tmux agent")?;
+        if !enter_output.status.success() {
+            bail!(
+                "tmux: {}",
+                String::from_utf8_lossy(&enter_output.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+
     fn stop_merged_agents(
         &self,
         merged: &HashSet<String>,
@@ -682,6 +767,16 @@ case "$1" in
     printf '%s\n' "$@" > "$root/capture-args"
     printf 'codex output line\n'
     ;;
+  load-buffer)
+    printf '%s\n' "$@" > "$root/load-buffer-args"
+    cat > "$root/load-buffer-stdin"
+    ;;
+  paste-buffer)
+    printf '%s\n' "$@" > "$root/paste-buffer-args"
+    ;;
+  send-keys)
+    printf '%s\n' "$@" > "$root/send-keys-args"
+    ;;
   kill-session)
     printf '%s\n' "$@" > "$root/kill-args"
     rm -f "$root/panes.tsv"
@@ -785,7 +880,30 @@ esac
         assert!(!reused.created);
         assert!(reused.initial_prompt_error.is_some());
 
-        // Dead pane reports done on exit 0 and error on non-zero exit.
+        // Send prompt to running session via load-buffer + paste-buffer -p -d + send-keys Enter.
+        fixture
+            .backend
+            .send_prompt(&identity, "line 1\nline 2\n")
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(fixture.dir.path().join("load-buffer-stdin")).unwrap(),
+            "line 1\nline 2"
+        );
+        let paste_args =
+            std::fs::read_to_string(fixture.dir.path().join("paste-buffer-args")).unwrap();
+        assert!(paste_args.contains("-p\n-d\n"), "{paste_args}");
+        assert!(
+            paste_args.contains(&format!("-t\n{tmux_name}\n")),
+            "{paste_args}"
+        );
+        let send_keys_args =
+            std::fs::read_to_string(fixture.dir.path().join("send-keys-args")).unwrap();
+        assert_eq!(
+            send_keys_args,
+            format!("send-keys\n-t\n{tmux_name}\nEnter\n")
+        );
+
+        // Dead pane reports done on exit 0 and error on non-zero exit, and rejects prompts.
         std::fs::write(
             fixture.dir.path().join("panes.tsv"),
             format!(
@@ -796,6 +914,12 @@ esac
         )
         .unwrap();
         assert_eq!(fixture.backend.agent_statuses().unwrap()[&identity], "done");
+        let dead_err = fixture
+            .backend
+            .send_prompt(&identity, "after exit")
+            .unwrap_err()
+            .to_string();
+        assert!(dead_err.contains("exited"), "{dead_err}");
 
         std::fs::write(
             fixture.dir.path().join("panes.tsv"),

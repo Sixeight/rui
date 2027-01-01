@@ -554,6 +554,7 @@ pub(super) fn build_side_by_side_layout(
                             start_side: None,
                         };
                     }
+                    diff_line_cursor_map.insert(annotated.lines[idx].diff_idx, row_count);
                 }
                 row_count += 1;
 
@@ -816,6 +817,7 @@ pub(super) fn build_side_by_side_layout(
                             start_side: None,
                         };
                     }
+                    diff_line_cursor_map.insert(aline.diff_idx, row_count);
                     row_count += 1;
                     insert_comments(
                         &mut rows,

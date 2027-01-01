@@ -360,6 +360,9 @@ impl App {
         if self.poll_one_shot_repo_agent(bg_tasks).await {
             tick_redraw = true;
         }
+        if self.poll_agent_prompt_send(bg_tasks).await {
+            tick_redraw = true;
+        }
         if self.clear_orphaned_local_checkout_operation(
             bg_tasks.local_checkout.is_some() || bg_tasks.background_agent.is_some(),
         ) {

@@ -14,6 +14,30 @@ pub(super) struct AgentTarget {
     pub(super) fetch_remote: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RunningAgentOption {
+    pub(crate) identity: String,
+    pub(crate) label: String,
+    pub(crate) state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SendPromptState {
+    pub(crate) targets: Vec<RunningAgentOption>,
+    pub(crate) selected: usize,
+    pub(crate) context: super::agent_context::ScreenContext,
+    pub(crate) clear_line_selection_on_send: bool,
+    pub(crate) loading_targets: bool,
+    pub(crate) target_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PendingAgentPromptSend {
+    pub(super) identity: String,
+    pub(super) label: String,
+    pub(super) prompt: String,
+}
+
 enum FetchRemoteResolution {
     Ready(AgentTarget),
     OpenedPopup,
@@ -218,6 +242,8 @@ impl App {
         self.agent_instruction_launch_target = None;
         self.worktree_agent_launch_target = None;
         self.repo_agent_one_shot_prompt = false;
+        self.agent_prompt_send_state = None;
+        self.agent_prompt_targets_refresh_requested = false;
         self.agent_list.worktree_form = None;
     }
 
@@ -233,7 +259,18 @@ impl App {
                 self.agent_instruction = TextArea::default();
             }
             KeyCode::Tab | KeyCode::BackTab => {
-                if !self.repo_agent_one_shot_prompt
+                if let Some(state) = self.agent_prompt_send_state.as_mut() {
+                    if state.targets.len() > 1 {
+                        if key.code == KeyCode::BackTab {
+                            state.selected = state
+                                .selected
+                                .checked_sub(1)
+                                .unwrap_or(state.targets.len() - 1);
+                        } else {
+                            state.selected = (state.selected + 1) % state.targets.len();
+                        }
+                    }
+                } else if !self.repo_agent_one_shot_prompt
                     && self.worktree_agent_instruction_label().is_none()
                 {
                     self.cycle_background_agent_instruction_template(key.code == KeyCode::BackTab);
@@ -241,6 +278,48 @@ impl App {
             }
             KeyCode::Enter if !is_newline_key(key) => {
                 let instruction = textarea_text(&self.agent_instruction);
+                if let Some(state) = self.agent_prompt_send_state.as_ref() {
+                    if instruction.trim().is_empty() {
+                        self.agent_prompt_send_state = None;
+                        self.agent_prompt_targets_refresh_requested = false;
+                        self.agent_instruction_popup = false;
+                        self.agent_instruction = TextArea::default();
+                        self.set_flash_message("Cancelled empty Agent prompt".into());
+                        return true;
+                    }
+                    if state.loading_targets && state.targets.is_empty() {
+                        self.set_flash_message("Loading running Agents…".into());
+                        return true;
+                    }
+                    if state.targets.is_empty() {
+                        let message = state
+                            .target_error
+                            .clone()
+                            .unwrap_or_else(|| "No running background Agent".into());
+                        self.set_error_flash_message(message);
+                        return true;
+                    }
+                    let state = self.agent_prompt_send_state.take().unwrap();
+                    self.agent_prompt_targets_refresh_requested = false;
+                    self.agent_instruction_popup = false;
+                    self.agent_instruction = TextArea::default();
+                    if let Some(target) = state.targets.get(state.selected) {
+                        if state.clear_line_selection_on_send {
+                            self.comment_selection_anchor = None;
+                        }
+                        let prompt = super::agent_context::compose_prompt_with_context(
+                            &state.context,
+                            &instruction,
+                        );
+                        self.set_flash_message(format!("Sending prompt to {}", target.label));
+                        self.pending_agent_prompt_send = Some(PendingAgentPromptSend {
+                            identity: target.identity.clone(),
+                            label: target.label.clone(),
+                            prompt,
+                        });
+                    }
+                    return true;
+                }
                 if self.repo_agent_one_shot_prompt {
                     self.repo_agent_one_shot_prompt = false;
                     self.agent_instruction_popup = false;
@@ -779,6 +858,363 @@ impl App {
             return true;
         }
         self.one_shot_repo_agent_running
+    }
+
+    fn running_agent_label_with_cwd(
+        &self,
+        identity: &str,
+        cwd: Option<&std::path::Path>,
+    ) -> String {
+        if rui_core::background_agent::is_repo_agent(identity) {
+            return "Repo Agent".to_string();
+        }
+        if let Some((owner, repo, number)) =
+            rui_core::background_agent::agent_pull_request(identity)
+        {
+            if !self.local_mode
+                && let Some(pr) = self
+                    .pull_requests
+                    .iter()
+                    .find(|pr| pr.owner == owner && pr.repo == repo && pr.number == number)
+                && !pr.head_ref_name.is_empty()
+            {
+                return format!("PR #{number} ({})", pr.head_ref_name);
+            }
+            if let Some(cwd) = cwd {
+                let canonical = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+                if let Some((_, branch)) = self
+                    .local_worktrees
+                    .iter()
+                    .find(|(path, _)| path == &canonical)
+                {
+                    return format!("PR #{number} ({branch})");
+                }
+            }
+            return format!("PR #{number}");
+        }
+        if let Some((_, branch)) = self
+            .local_worktrees
+            .iter()
+            .find(|(path, _)| super::background_agent::worktree_agent_identity(path) == identity)
+        {
+            if !self.local_mode
+                && let Some(pr) = self.pull_requests.iter().find(|pr| {
+                    pr.owner == self.local_repo.owner
+                        && pr.repo == self.local_repo.repo
+                        && pr.head_ref_name == *branch
+                })
+            {
+                return format!("PR #{} ({branch})", pr.number);
+            }
+            return format!("Worktree ({branch})");
+        }
+        if let Some(cwd) = cwd {
+            let canonical = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+            if let Some((_, branch)) = self
+                .local_worktrees
+                .iter()
+                .find(|(path, _)| path == &canonical)
+            {
+                return format!("Worktree ({branch})");
+            }
+            if let Some(name) = canonical.file_name().and_then(|n| n.to_str()) {
+                return format!("Agent ({name})");
+            }
+        }
+        identity.to_string()
+    }
+
+    pub(super) fn running_agent_prompt_targets(&self) -> Vec<RunningAgentOption> {
+        self.running_agent_prompt_targets_with_cwds(&HashMap::new())
+    }
+
+    fn running_agent_prompt_targets_with_cwds(
+        &self,
+        cwds: &HashMap<String, PathBuf>,
+    ) -> Vec<RunningAgentOption> {
+        let mut all_identities: HashSet<String> = self.available_background_agents.clone();
+        if let Some(attached) = self.attached_agent_identity() {
+            all_identities.insert(attached);
+        }
+        if all_identities.is_empty() {
+            return Vec::new();
+        }
+
+        let visible_identity = self.visible_agent_identity();
+        let attached_identity = self.attached_agent_identity();
+        let current_pr_identity = match self.screen {
+            Screen::Review(index) => self.pull_requests.get(index),
+            Screen::List => self.pull_requests.get(self.selected_index),
+        }
+        .and_then(|pr| self.background_agent_identity_for_pr(pr));
+
+        let canonical_root = (!self.local_repo.root.as_os_str().is_empty()).then(|| {
+            self.local_repo
+                .root
+                .canonicalize()
+                .unwrap_or_else(|_| self.local_repo.root.clone())
+        });
+        let worktree_identity_for_root = canonical_root
+            .as_deref()
+            .map(super::background_agent::worktree_agent_identity);
+        let mut root_cwd_matches: Vec<String> = canonical_root
+            .as_ref()
+            .map(|root| {
+                all_identities
+                    .iter()
+                    .filter(|identity| {
+                        cwds.get(*identity).is_some_and(|cwd| {
+                            let canonical = cwd.canonicalize().unwrap_or_else(|_| cwd.clone());
+                            &canonical == root
+                        })
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        root_cwd_matches.sort_by(|a, b| {
+            let a_repo = rui_core::background_agent::is_repo_agent(a);
+            let b_repo = rui_core::background_agent::is_repo_agent(b);
+            (a_repo, a).cmp(&(b_repo, b))
+        });
+
+        let repo_identity = (!self.local_repo.owner.is_empty() && !self.local_repo.repo.is_empty())
+            .then(|| {
+                rui_core::background_agent::repo_agent_identity(
+                    &self.local_repo.owner,
+                    &self.local_repo.repo,
+                )
+            });
+
+        let mut ordered = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push_identity = |identity: String| {
+            if all_identities.contains(&identity) && seen.insert(identity.clone()) {
+                let state = self
+                    .background_agent_states
+                    .get(&identity)
+                    .cloned()
+                    .unwrap_or_else(|| "idle".to_string());
+                let label = self.running_agent_label_with_cwd(
+                    &identity,
+                    cwds.get(&identity).map(PathBuf::as_path),
+                );
+                ordered.push(RunningAgentOption {
+                    identity,
+                    label,
+                    state,
+                });
+            }
+        };
+
+        if let Some(id) = visible_identity {
+            push_identity(id);
+        }
+        if let Some(id) = current_pr_identity {
+            push_identity(id);
+        }
+        if let Some(id) = worktree_identity_for_root {
+            push_identity(id);
+        }
+        for id in root_cwd_matches {
+            push_identity(id);
+        }
+        if let Some(id) = attached_identity {
+            push_identity(id);
+        }
+        if let Some(id) = repo_identity {
+            push_identity(id);
+        }
+
+        let mut rest: Vec<RunningAgentOption> = all_identities
+            .into_iter()
+            .filter(|id| !seen.contains(id))
+            .map(|identity| {
+                let state = self
+                    .background_agent_states
+                    .get(&identity)
+                    .cloned()
+                    .unwrap_or_else(|| "idle".to_string());
+                let label = self.running_agent_label_with_cwd(
+                    &identity,
+                    cwds.get(&identity).map(PathBuf::as_path),
+                );
+                RunningAgentOption {
+                    identity,
+                    label,
+                    state,
+                }
+            })
+            .collect();
+        rest.sort_by(|a, b| {
+            let rank = |s: &str| match s {
+                "blocked" => 0u8,
+                "working" => 1,
+                "idle" => 2,
+                "done" => 3,
+                _ => 4,
+            };
+            (rank(&a.state), &a.label, &a.identity).cmp(&(rank(&b.state), &b.label, &b.identity))
+        });
+        ordered.extend(rest);
+        ordered
+    }
+
+    pub(super) fn request_send_prompt_to_agent(&mut self) {
+        if self.local_mode && self.local_worktrees.is_empty() {
+            self.refresh_agent_worktrees();
+        }
+        let targets = self.running_agent_prompt_targets();
+        if !self.local_mode && targets.is_empty() {
+            self.set_flash_message("No running background Agent (start one with ba or br)".into());
+            return;
+        }
+        let context = self.capture_screen_context();
+        let clear_line_selection_on_send = matches!(self.screen, Screen::Review(_))
+            && self.diff_focus == DiffFocus::DiffContent
+            && self.comment_selection_anchor.is_some();
+        let loading_targets = self.local_mode && targets.is_empty();
+        self.clear_agent_instruction_targets();
+        self.agent_prompt_send_state = Some(SendPromptState {
+            targets,
+            selected: 0,
+            context,
+            clear_line_selection_on_send,
+            loading_targets,
+            target_error: None,
+        });
+        self.agent_prompt_targets_refresh_requested = self.local_mode;
+        self.agent_instruction = TextArea::default();
+        self.agent_instruction_popup = true;
+    }
+
+    fn apply_discovered_prompt_sessions(
+        &mut self,
+        result: Result<Vec<super::background_agent::AgentSession>>,
+    ) {
+        let Some(state) = self.agent_prompt_send_state.as_ref() else {
+            return;
+        };
+        let previous_identity = state
+            .targets
+            .get(state.selected)
+            .map(|target| target.identity.clone());
+        match result {
+            Ok(sessions) => {
+                let mut cwds = HashMap::with_capacity(sessions.len());
+                let mut available = HashSet::with_capacity(sessions.len());
+                let mut states = HashMap::with_capacity(sessions.len());
+                for session in sessions {
+                    available.insert(session.identity.clone());
+                    states.insert(session.identity.clone(), session.state);
+                    cwds.insert(session.identity, session.cwd);
+                }
+                self.available_background_agents = available;
+                self.background_agent_states = states;
+                let targets = self.running_agent_prompt_targets_with_cwds(&cwds);
+                let selected = previous_identity
+                    .and_then(|prev| targets.iter().position(|t| t.identity == prev))
+                    .unwrap_or(0);
+                if let Some(state) = self.agent_prompt_send_state.as_mut() {
+                    state.targets = targets;
+                    state.selected = selected;
+                    state.loading_targets = false;
+                    state.target_error = None;
+                }
+            }
+            Err(error) => {
+                if let Some(state) = self.agent_prompt_send_state.as_mut() {
+                    state.loading_targets = false;
+                    state.target_error = Some(format!("Could not list agents: {error:#}"));
+                }
+            }
+        }
+    }
+
+    pub(super) async fn poll_agent_prompt_send(&mut self, bg_tasks: &mut BgTasks) -> bool {
+        let mut changed = false;
+        if bg_tasks
+            .agent_prompt_targets
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+            && let Some(handle) = bg_tasks.agent_prompt_targets.take()
+        {
+            let result = match handle.await {
+                Ok(result) => result,
+                Err(error) => {
+                    crate::telemetry::record_join_error("discover_prompt_agents", &error);
+                    Err(error.into())
+                }
+            };
+            self.apply_discovered_prompt_sessions(result);
+            changed = true;
+        }
+        if self.agent_prompt_targets_refresh_requested && bg_tasks.agent_prompt_targets.is_none() {
+            self.agent_prompt_targets_refresh_requested = false;
+            let backend_spec = self.agent_backend_spec();
+            bg_tasks.agent_prompt_targets = Some(crate::telemetry::spawn_blocking_result(
+                "discover_prompt_agents",
+                move || agent_backend_for_spec(&backend_spec).sessions(),
+            ));
+            changed = true;
+        }
+        if bg_tasks
+            .agent_prompt_send
+            .as_ref()
+            .is_some_and(|(handle, _)| handle.is_finished())
+            && let Some((handle, label)) = bg_tasks.agent_prompt_send.take()
+        {
+            match handle.await {
+                Ok(Ok(())) => {
+                    self.set_flash_message(format!("Sent prompt to {label}"));
+                }
+                Ok(Err(error)) => {
+                    self.set_error_flash_message(format!(
+                        "Could not send prompt to {label}: {error:#}"
+                    ));
+                }
+                Err(error) => {
+                    crate::telemetry::record_join_error("send_agent_prompt", &error);
+                    self.set_error_flash_message(format!(
+                        "Could not send prompt to {label}: {error}"
+                    ));
+                }
+            }
+            changed = true;
+        }
+        if bg_tasks.agent_prompt_send.is_none()
+            && let Some(request) = self.pending_agent_prompt_send.take()
+        {
+            let backend_spec = self.agent_backend_spec();
+            let resolved_kind = rui_core::background_agent::resolve_backend_spec_kind(
+                &backend_spec,
+                rui_core::rex_client::RexEndpoint::is_available_fast(),
+            );
+            if resolved_kind == rui_core::background_agent::AgentBackendKind::Claude
+                && let Some(result) =
+                    self.try_send_prompt_to_attached_pty(&request.identity, &request.prompt)
+            {
+                match result {
+                    Ok(()) => self.set_flash_message(format!("Sent prompt to {}", request.label)),
+                    Err(error) => self.set_error_flash_message(format!(
+                        "Could not send prompt to {}: {error:#}",
+                        request.label
+                    )),
+                }
+                return true;
+            }
+            let identity = request.identity;
+            let prompt = request.prompt;
+            let label = request.label;
+            bg_tasks.agent_prompt_send = Some((
+                crate::telemetry::spawn_blocking_result("send_agent_prompt", move || {
+                    agent_backend_for_spec(&backend_spec).send_prompt(&identity, &prompt)
+                }),
+                label,
+            ));
+            changed = true;
+        }
+        changed
     }
 }
 
@@ -2448,5 +2884,313 @@ mod tests {
             !app.agent_list.switcher.open,
             "stale switcher.pending must not re-open switcher after merged-agent cleanup"
         );
+    }
+
+    #[test]
+    fn send_prompt_bm_requires_running_agent_and_cycles_targets_with_context() {
+        let mut app = app();
+        let mut pr = PullRequest::for_test("owner", "repo", 7);
+        pr.title = "Add context prompt".into();
+        pr.head_ref_name = "feat/context".into();
+        pr.base_ref_name = "main".into();
+        app.pull_requests = vec![pr];
+        app.screen = Screen::Review(0);
+        app.pr_panel_view = PrPanelView::None;
+        app.diff_focus = DiffFocus::DiffContent;
+        app.diff_files = vec![DiffFile::from_patch(
+            "src/app.rs",
+            "@@ -1,2 +1,3 @@\n fn a() {}\n+fn b() {}\n fn c() {}",
+            "modified",
+        )];
+        app.diff_file_index = 0;
+
+        // With no running agent, bm flashes an actionable message instead of opening popup.
+        app.start_prefix(PendingPrefix::Agent);
+        app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+        assert!(!app.agent_instruction_popup);
+        assert!(
+            app.flash_message
+                .as_ref()
+                .is_some_and(|(msg, _)| msg.contains("No running background Agent"))
+        );
+
+        // Render diff so cursor maps are populated, select line 2.
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::review_view::draw(frame, &app))
+            .unwrap();
+        let mut rows: Vec<usize> = app
+            .diff_cursor_maps()
+            .diff_lines
+            .values()
+            .copied()
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        app.comment_selection_anchor = Some(rows[1]);
+        app.diff_cursor = rows[1];
+
+        let pr_agent = agent_identity("owner", "repo", 7);
+        let repo_agent = rui_core::background_agent::repo_agent_identity("owner", "repo");
+        app.available_background_agents.insert(pr_agent.clone());
+        app.available_background_agents.insert(repo_agent.clone());
+        app.background_agent_states
+            .insert(pr_agent.clone(), "working".into());
+        app.background_agent_states
+            .insert(repo_agent.clone(), "idle".into());
+
+        // Open send-prompt popup via bm: current PR agent is default target 0, repo agent is 1.
+        app.start_prefix(PendingPrefix::Agent);
+        app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+        assert!(app.agent_instruction_popup);
+        let state = app.agent_prompt_send_state.as_ref().unwrap();
+        assert_eq!(state.targets.len(), 2);
+        assert_eq!(state.targets[0].identity, pr_agent);
+        assert_eq!(state.targets[1].identity, repo_agent);
+        assert_eq!(state.selected, 0);
+        assert!(state.context.formatted.contains("+ 2 | fn b() {}"));
+
+        // Verify popup renders target agent, context summary, diff preview, and Tab hint.
+        terminal
+            .draw(|frame| crate::ui::review_view::draw(frame, &app))
+            .unwrap();
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(rendered.contains("Send Prompt to Agent"), "{rendered}");
+        assert!(rendered.contains("PR #7 (feat/context)"), "{rendered}");
+        assert!(rendered.contains("Context:"), "{rendered}");
+        assert!(rendered.contains("src/app.rs:2"), "{rendered}");
+        assert!(rendered.contains("+ 2 | fn b() {}"), "{rendered}");
+        assert!(rendered.contains("Tab/S-Tab agent"), "{rendered}");
+
+        // Tab cycles target to repo agent; BackTab returns to PR agent.
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(app.agent_prompt_send_state.as_ref().unwrap().selected, 1);
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_eq!(app.agent_prompt_send_state.as_ref().unwrap().selected, 0);
+
+        // Submit prompt: closes popup, clears line selection, queues composed prompt.
+        textarea_set(&mut app.agent_instruction, "この関数のテストを書いて");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(!app.agent_instruction_popup);
+        assert_eq!(app.comment_selection_anchor, None);
+
+        let pending = app.pending_agent_prompt_send.as_ref().unwrap();
+        assert_eq!(pending.identity, pr_agent);
+        assert!(pending.prompt.contains("<rui_context>"));
+        assert!(pending.prompt.contains("+ 2 | fn b() {}"));
+        assert!(pending.prompt.ends_with("この関数のテストを書いて"));
+    }
+
+    #[tokio::test]
+    async fn poll_agent_prompt_send_delivers_via_command_backend_and_flashes_success() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = dir.path().join("adapter");
+        std::fs::write(
+            &adapter,
+            "#!/bin/sh\nroot=$(dirname \"$0\")\nif [ \"$1\" = send-prompt ]; then\n  printf '%s' \"$RUI_AGENT_PROMPT\" > \"$root/received-prompt\"\n  exit 0\nfi\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut app = app();
+        app.config.agent.backend = crate::config::AgentBackendMode::Command;
+        app.config.agent.backend_command = vec![adapter.to_string_lossy().into_owned()];
+        app.pending_agent_prompt_send = Some(PendingAgentPromptSend {
+            identity: "rui-agent-owner/repo-7".into(),
+            label: "PR #7 (feat/context)".into(),
+            prompt: "<rui_context>\nFile: src/app.rs\n</rui_context>\n\nexplain".into(),
+        });
+
+        let mut tasks = BgTasks::default();
+        assert!(app.poll_agent_prompt_send(&mut tasks).await);
+        assert!(tasks.agent_prompt_send.is_some());
+        while !tasks.agent_prompt_send.as_ref().unwrap().0.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(app.poll_agent_prompt_send(&mut tasks).await);
+        assert!(tasks.agent_prompt_send.is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("received-prompt")).unwrap(),
+            "<rui_context>\nFile: src/app.rs\n</rui_context>\n\nexplain"
+        );
+        assert!(
+            app.flash_message
+                .as_ref()
+                .is_some_and(|(msg, _)| msg == "Sent prompt to PR #7 (feat/context)")
+        );
+    }
+
+    #[test]
+    fn send_prompt_bm_works_from_list_screen_and_cancels_empty_prompt_preserving_selection() {
+        let mut app = app();
+        let mut pr = PullRequest::for_test("owner", "repo", 12);
+        pr.title = "Improve caching".into();
+        pr.head_ref_name = "feat/cache".into();
+        pr.base_ref_name = "main".into();
+        app.pull_requests = vec![pr];
+        app.screen = Screen::List;
+        app.selected_index = 0;
+
+        let repo_agent = rui_core::background_agent::repo_agent_identity("owner", "repo");
+        app.available_background_agents.insert(repo_agent.clone());
+        app.background_agent_states
+            .insert(repo_agent.clone(), "idle".into());
+
+        // bm on List screen captures selected PR context.
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+        assert!(app.agent_instruction_popup);
+        let state = app.agent_prompt_send_state.as_ref().unwrap();
+        assert_eq!(state.targets[0].identity, repo_agent);
+        assert!(state.context.formatted.contains("PR: #12 Improve caching"));
+
+        // Empty submission cancels without queuing a send.
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(!app.agent_instruction_popup);
+        assert!(app.pending_agent_prompt_send.is_none());
+        assert!(
+            app.flash_message
+                .as_ref()
+                .is_some_and(|(msg, _)| msg.contains("Cancelled empty Agent prompt"))
+        );
+
+        // On Review screen with a line selection, empty submit preserves comment_selection_anchor.
+        app.screen = Screen::Review(0);
+        app.pr_panel_view = PrPanelView::None;
+        app.diff_focus = DiffFocus::DiffContent;
+        app.comment_selection_anchor = Some(3);
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.comment_selection_anchor, Some(3));
+    }
+
+    #[tokio::test]
+    async fn send_prompt_bm_in_local_mode_discovers_running_agents_and_prioritizes_current_checkout()
+     {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let current_wt = dir.path().join("current-wt");
+        let other_wt = dir.path().join("other-wt");
+        std::fs::create_dir_all(&current_wt).unwrap();
+        std::fs::create_dir_all(&other_wt).unwrap();
+        let current_wt = current_wt.canonicalize().unwrap();
+        let other_wt = other_wt.canonicalize().unwrap();
+
+        let adapter = dir.path().join("adapter");
+        let sessions_json = serde_json::json!([
+            {
+                "identity": "rui-agent-owner/repo-99",
+                "cwd": other_wt,
+                "state": "working",
+                "started_at": 1
+            },
+            {
+                "identity": "rui-agent-owner/repo-42",
+                "cwd": current_wt,
+                "state": "idle",
+                "started_at": 2
+            }
+        ])
+        .to_string();
+        std::fs::write(dir.path().join("sessions.json"), sessions_json).unwrap();
+        std::fs::write(
+            &adapter,
+            "#!/bin/sh\nroot=$(dirname \"$0\")\ncase \"$1\" in\n  sessions) cat \"$root/sessions.json\" ;;\n  send-prompt)\n    printf '%s|%s' \"$RUI_AGENT_IDENTITY\" \"$RUI_AGENT_PROMPT\" > \"$root/sent\"\n    ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut app = App::new_test(LocalRepo {
+            root: current_wt.clone(),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.local_mode = true;
+        app.config.agent.backend = crate::config::AgentBackendMode::Command;
+        app.config.agent.backend_command = vec![adapter.to_string_lossy().into_owned()];
+        let mut dummy = PullRequest::for_test("owner", "repo", 0);
+        dummy.head_ref_name = "feat/local".into();
+        dummy.base_ref_name = "main".into();
+        app.pull_requests = vec![dummy];
+        app.screen = Screen::Review(0);
+        app.pr_panel_view = PrPanelView::None;
+        app.diff_focus = DiffFocus::DiffContent;
+        app.diff_files = vec![DiffFile::from_patch(
+            "src/local.rs",
+            "@@ -1,1 +1,2 @@\n fn a() {}\n+fn added_locally() {}",
+            "modified",
+        )];
+        app.diff_file_index = 0;
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::review_view::draw(frame, &app))
+            .unwrap();
+        let mut rows: Vec<usize> = app
+            .diff_cursor_maps()
+            .diff_lines
+            .values()
+            .copied()
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        app.comment_selection_anchor = Some(rows[1]);
+        app.diff_cursor = rows[1];
+
+        // Open bm in --local mode: popup opens immediately in loading state and schedules discovery.
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+        assert!(app.agent_instruction_popup);
+        assert!(
+            app.agent_prompt_send_state
+                .as_ref()
+                .unwrap()
+                .loading_targets
+        );
+        assert!(app.agent_prompt_targets_refresh_requested);
+
+        // Discovery completes asynchronously and prioritizes the agent in current_wt.
+        let mut tasks = BgTasks::default();
+        assert!(app.poll_agent_prompt_send(&mut tasks).await);
+        while !tasks.agent_prompt_targets.as_ref().unwrap().is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(app.poll_agent_prompt_send(&mut tasks).await);
+
+        let state = app.agent_prompt_send_state.as_ref().unwrap();
+        assert!(!state.loading_targets);
+        assert_eq!(state.targets.len(), 2);
+        assert_eq!(state.targets[0].identity, "rui-agent-owner/repo-42");
+        assert_eq!(state.targets[1].identity, "rui-agent-owner/repo-99");
+        assert!(state.context.summary.starts_with("Local · src/local.rs:2"));
+
+        // Submit prompt and verify delivery to the current-worktree agent.
+        textarea_set(&mut app.agent_instruction, "この行を確認して");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(!app.agent_instruction_popup);
+        assert_eq!(app.comment_selection_anchor, None);
+
+        assert!(app.poll_agent_prompt_send(&mut tasks).await);
+        while !tasks.agent_prompt_send.as_ref().unwrap().0.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(app.poll_agent_prompt_send(&mut tasks).await);
+
+        let sent = std::fs::read_to_string(dir.path().join("sent")).unwrap();
+        assert!(sent.starts_with("rui-agent-owner/repo-42|<rui_context>\nMode: Local diff"));
+        assert!(sent.contains("+ 2 | fn added_locally() {}"));
+        assert!(sent.ends_with("この行を確認して"));
     }
 }

@@ -33,6 +33,7 @@ struct DiscoveredBlock {
     identity: String,
     cwd: PathBuf,
     state: String,
+    exited: bool,
     started_at: u64,
     in_window: bool,
 }
@@ -239,6 +240,10 @@ impl RexAgentBackend {
                     .ok()
                     .and_then(|v| serde_json::from_value(v).ok());
 
+                let exited = process
+                    .as_ref()
+                    .and_then(|p| p.last_exit.as_ref())
+                    .is_some();
                 let state = derive_rex_agent_state(
                     process.as_ref().and_then(|p| p.last_exit.as_ref()),
                     status.as_ref().map(|s| s.records.as_slice()).unwrap_or(&[]),
@@ -263,6 +268,7 @@ impl RexAgentBackend {
                     identity,
                     cwd,
                     state: state.to_string(),
+                    exited,
                     started_at,
                     in_window: block.placement == "placed",
                 });
@@ -647,6 +653,33 @@ impl AgentBackend for RexAgentBackend {
         Ok(())
     }
 
+    fn send_prompt(&self, identity: &str, prompt: &str) -> Result<()> {
+        let prompt = prompt.trim_end_matches(['\r', '\n']);
+        if prompt.trim().is_empty() {
+            bail!("Prompt cannot be empty");
+        }
+        let (_, mut client, sessions) = self.connect_and_attach_all()?;
+        let meta = self.load_meta();
+        let block = self
+            .find_block_by_identity(&mut client, &sessions, &meta, identity)?
+            .context("Rex agent session is no longer available")?;
+        if block.exited {
+            bail!("Rex agent session has exited");
+        }
+        client.block_method(
+            &block.session_id,
+            &block.block_id,
+            "com.superlogical.terminal.input",
+            Some(json!({
+                "parts": [
+                    { "paste": prompt },
+                    { "key": "enter" },
+                ]
+            })),
+        )?;
+        Ok(())
+    }
+
     fn stop_merged_agents(
         &self,
         merged: &HashSet<String>,
@@ -910,6 +943,7 @@ mod tests {
         next_block_num: u64,
         closed: Vec<String>,
         detached: Vec<String>,
+        inputs: Vec<(String, Value)>,
     }
 
     struct MockRexServer {
@@ -931,6 +965,7 @@ mod tests {
                 next_block_num: 1,
                 closed: Vec::new(),
                 detached: Vec::new(),
+                inputs: Vec::new(),
             }));
             let thread_state = Arc::clone(&state);
             std::thread::spawn(move || {
@@ -1155,6 +1190,17 @@ mod tests {
                     .find(|b| b.block_id == bid)
                     .ok_or(("not_found", "block not found".to_string()))?;
                 Ok(json!({"content": block.output}))
+            }
+            "com.superlogical.terminal.input" => {
+                let bid = params["block_id"].as_str().unwrap_or("").to_string();
+                let _block = st
+                    .blocks
+                    .iter()
+                    .find(|b| b.block_id == bid)
+                    .ok_or(("not_found", "block not found".to_string()))?;
+                let args = params["args"].clone();
+                st.inputs.push((bid, args));
+                Ok(json!({"bytes_written": 16}))
             }
             "block.close" => {
                 let bid = params["block_id"].as_str().unwrap_or("").to_string();
@@ -1577,5 +1623,56 @@ mod tests {
             "--task".to_string(),
             "run".to_string(),
         ]));
+    }
+
+    #[test]
+    fn rex_backend_sends_prompt_via_terminal_input_and_rejects_exited_sessions() {
+        let server = MockRexServer::start();
+        let backend: Box<dyn AgentBackend> = Box::new(server.backend());
+        let wt = tempfile::tempdir().unwrap();
+        let wt_path = wt.path().canonicalize().unwrap();
+
+        let launched = backend
+            .launch_with_initial_prompt("Sixeight", "rui", 42, &wt_path, "feat/send", None)
+            .unwrap();
+
+        // Even when OSC 7501 reports "done" (turn finished), the process is still alive.
+        {
+            let mut st = server.state.lock().unwrap();
+            st.blocks[0].records =
+                vec![json!({"state": "done", "updated_at": "2026-11-28T00:00:02Z"})];
+        }
+
+        backend
+            .send_prompt(&launched.identity, "line 1\nline 2\n")
+            .unwrap();
+
+        {
+            let st = server.state.lock().unwrap();
+            assert_eq!(st.inputs.len(), 1);
+            assert_eq!(st.inputs[0].0, "block:test-1");
+            assert_eq!(
+                st.inputs[0].1,
+                json!({
+                    "parts": [
+                        { "paste": "line 1\nline 2" },
+                        { "key": "enter" },
+                    ]
+                })
+            );
+        }
+
+        assert!(backend.send_prompt(&launched.identity, "  \n").is_err());
+
+        // Exited process cannot receive prompts.
+        {
+            let mut st = server.state.lock().unwrap();
+            st.blocks[0].last_exit = Some(json!({"exit_code": 0}));
+        }
+        let err = backend
+            .send_prompt(&launched.identity, "follow up")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("exited"), "{err}");
     }
 }

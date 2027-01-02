@@ -504,6 +504,85 @@ mod tests {
     }
 
     #[test]
+    fn description_markdown_table_with_kitty_badges_emits_all_rows_and_badge_cells_on_first_draw() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let age_url = "https://example.com/age.png";
+        let conf_1 = "https://example.com/conf-1.png";
+        let conf_2 = "https://example.com/conf-2.png";
+        let mut pull_request = crate::types::PullRequest::for_test("owner", "repo", 1);
+        pull_request.body = format!(
+            "| Package | Change | Age | Confidence |\n\
+             | --- | --- | --- | --- |\n\
+             | [go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc](https://example.com/otel) | `v1.45.0` → `v1.48.0` | [![age]({age_url})](https://example.com/mc) | [![confidence]({conf_1})](https://example.com/mc) |\n\
+             | [go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc](https://example.com/otel) | `v1.45.0` → `v1.48.0` | [![age]({age_url})](https://example.com/mc) | [![confidence]({conf_2})](https://example.com/mc) |"
+        );
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: "/tmp/repo".into(),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
+        picker.set_protocol_type(ProtocolType::Kitty);
+        app.set_image_picker(picker);
+        for (idx, url) in [age_url, conf_1, conf_2].into_iter().enumerate() {
+            app.request_image_fetch(url);
+            // Non-uniform pixels so the encoded PNG spans multiple terminal rows,
+            // matching real badge images.
+            let pixels = image::RgbaImage::from_fn(64, 16, |x, y| {
+                let seed = (x.wrapping_mul(37) ^ y.wrapping_mul(91) ^ (idx as u32 * 53)) as u8;
+                image::Rgba([seed, seed.wrapping_mul(3), seed.wrapping_add(77), 255])
+            });
+            *app.image_cache().borrow_mut().get_mut(url).unwrap() = ImageState::Loaded(Box::new(
+                crate::app::LoadedImage::new(image::DynamicImage::ImageRgba8(pixels)),
+            ));
+        }
+        app.set_review_pr_for_test(pull_request);
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal
+            .draw(|frame| draw_conversation(frame, &app, frame.area()))
+            .unwrap();
+
+        let placements = app.conv_image_positions();
+        assert_eq!(placements.len(), 4, "{placements:?}");
+
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (0..30)
+            .map(|y| {
+                (0..120)
+                    .map(|x| buf.cell((x, y)).unwrap().symbol())
+                    .collect()
+            })
+            .collect();
+        let version_rows = rows
+            .iter()
+            .filter(|row| row.contains("v1.45.0") && row.contains("v1.48.0"))
+            .count();
+        assert_eq!(
+            version_rows, 2,
+            "both data rows must emit their version numbers on first draw: {rows:#?}"
+        );
+
+        // `draw_conversation` has a 1-cell border around `content_area`.
+        for placement in &placements {
+            let y = (placement.row + 1) as u16;
+            let start_x = (placement.column + 1) as u16;
+            // 64x16 image at 8x16 font fits into 8x1 cells.
+            for offset in 0..8u16 {
+                let symbol = buf.cell((start_x + offset, y)).unwrap().symbol();
+                assert!(
+                    symbol.contains('\u{10EEEE}'),
+                    "missing kitty placeholder at ({}, {y}) for {}: got {symbol:?}",
+                    start_x + offset,
+                    placement.url
+                );
+            }
+        }
+    }
+
+    #[test]
     fn image_overlay_hint_shows_zi_zoom_shortcut() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         use ratatui::{Terminal, backend::TestBackend};

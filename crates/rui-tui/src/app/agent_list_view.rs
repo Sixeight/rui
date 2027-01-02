@@ -1,9 +1,9 @@
 use super::*;
 use crate::ui::{popup, theme};
 use ratatui::{
-    layout::{Constraint, Layout},
+    layout::{Alignment, Constraint, Layout, Rect},
     style::{Modifier, Style},
-    text::{Line, Span},
+    text::{Line, Span, Text},
     widgets::{
         Block, BorderType, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table, TableState,
     },
@@ -158,7 +158,17 @@ impl App {
         list.viewport_rows
             .set(table_area.height.saturating_sub(table_header) as usize);
         let selected_style = theme::selection_cursor_style();
-        if list.choosing_worktree {
+        if count == 0 {
+            let lines = empty_agent_list_lines(
+                self.tick_count(),
+                list.choosing_worktree,
+                list.search.query(),
+                list.sessions.len(),
+                list.refresh.is_some(),
+                table_area,
+            );
+            draw_centered_empty_lines(frame, table_area, lines);
+        } else if list.choosing_worktree {
             let rows = list
                 .worktrees
                 .iter()
@@ -504,23 +514,6 @@ impl App {
                 !self.agent_terminal_focused(),
             );
         }
-        if count == 0 {
-            let empty = if list.choosing_worktree {
-                "No worktrees. Press N to create one."
-            } else if !list.search.query().is_empty() {
-                "No matching agents. Press Esc to clear search."
-            } else if list.refresh.is_some() {
-                ""
-            } else {
-                "No agents. Press n to start one, N to create a worktree, or R for the repo Agent."
-            };
-            let empty_area = ratatui::layout::Rect {
-                y: table_area.y.saturating_add(2),
-                height: table_area.height.saturating_sub(2),
-                ..table_area
-            };
-            frame.render_widget(Paragraph::new(empty).style(theme::muted()), empty_area);
-        }
         if show_preview {
             self.draw_agent_preview(frame, panels[1]);
         }
@@ -647,6 +640,106 @@ impl App {
             );
         }
     }
+}
+
+fn empty_hint_line(hints: &[(&'static str, &'static str)]) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (idx, (key, label)) in hints.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw("   "));
+        }
+        spans.push(Span::styled(
+            format!("{key} "),
+            Style::default()
+                .fg(theme::cyan())
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(*label, theme::muted()));
+    }
+    Line::from(spans)
+}
+
+fn draw_centered_empty_lines(frame: &mut ratatui::Frame, area: Rect, lines: Vec<Line<'static>>) {
+    if area.width == 0 || area.height == 0 || lines.is_empty() {
+        return;
+    }
+    let text_height = lines.len() as u16;
+    let pad = area.height.saturating_sub(text_height) / 2;
+    let centered = Rect::new(
+        area.x,
+        area.y + pad,
+        area.width,
+        area.height.saturating_sub(pad),
+    );
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)).alignment(Alignment::Center),
+        centered,
+    );
+}
+
+fn empty_agent_list_lines(
+    tick: usize,
+    choosing_worktree: bool,
+    search_query: &str,
+    total_sessions: usize,
+    refreshing: bool,
+    area: Rect,
+) -> Vec<Line<'static>> {
+    if !choosing_worktree && !search_query.is_empty() {
+        let mut lines = vec![Line::from(vec![
+            Span::styled(
+                "! ",
+                Style::default()
+                    .fg(theme::yellow())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("No agents matching \"{search_query}\""),
+                Style::default()
+                    .fg(theme::white())
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])];
+        if total_sessions > 0 {
+            lines.push(Line::from(Span::styled(
+                format!("{total_sessions} agent(s) hidden by search"),
+                theme::muted(),
+            )));
+        }
+        lines.push(Line::raw(""));
+        lines.push(empty_hint_line(&[("Esc", "clear search")]));
+        return lines;
+    }
+    if !choosing_worktree && refreshing {
+        return Vec::new();
+    }
+
+    let (heading, hints): (&str, &[(&str, &str)]) = if choosing_worktree {
+        ("No worktrees.", &[("N", "new worktree"), ("Esc", "back")])
+    } else {
+        (
+            "No agents.",
+            &[
+                ("n", "start agent"),
+                ("N", "new worktree"),
+                ("R", "repo Agent"),
+            ],
+        )
+    };
+
+    let mut lines = Vec::new();
+    let mascot = crate::ui::mascot_lines_mood(tick, crate::ui::MascotMood::Happy);
+    if area.height >= (mascot.len() + 4) as u16 && area.width >= 11 {
+        lines.extend(mascot);
+        lines.push(Line::raw(""));
+    }
+    lines.push(Line::from(Span::styled(
+        heading,
+        Style::default().fg(theme::green()),
+    )));
+    lines.push(Line::raw(""));
+    lines.push(empty_hint_line(hints));
+    lines
 }
 
 #[cfg(test)]
@@ -1303,5 +1396,211 @@ mod tests {
             .collect();
         assert!(rows[2].contains("[window]"), "{}", rows[2]);
         assert!(rows[19].contains("d detach"), "{}", rows[19]);
+    }
+
+    #[test]
+    fn agent_list_empty_state_centers_mascot_heading_and_key_hints() {
+        let mut app = App::new_test(LocalRepo {
+            root: "/missing/repo".into(),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.agent_list.open = true;
+
+        let width = 120u16;
+        let height = 30u16;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = buffer
+            .content()
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect();
+
+        let heading_row = rows
+            .iter()
+            .position(|row| row.contains("No agents."))
+            .expect("empty heading should be rendered");
+        assert!(
+            (10..=20).contains(&heading_row),
+            "heading should be vertically centered, got row {heading_row}:\n{}",
+            rows.join("\n")
+        );
+        let heading_x =
+            rows[heading_row][..rows[heading_row].find("No agents.").unwrap()].width() as u16;
+        assert!(
+            heading_x > 40,
+            "heading should be horizontally centered, got col {heading_x}"
+        );
+        assert_eq!(buffer[(heading_x, heading_row as u16)].fg, theme::green());
+
+        let has_mascot = buffer
+            .content()
+            .iter()
+            .any(|cell| cell.fg == theme::mascot_body());
+        assert!(has_mascot, "empty agent list should render mascot");
+
+        let hints_row = rows
+            .iter()
+            .position(|row| row.contains("n start agent"))
+            .expect("empty key hints should be rendered");
+        assert!(
+            rows[hints_row].contains("N new worktree") && rows[hints_row].contains("R repo Agent"),
+            "{}",
+            rows[hints_row]
+        );
+        for key in ["n start agent", "N new worktree", "R repo Agent"] {
+            let x = rows[hints_row][..rows[hints_row].find(key).unwrap()].width() as u16;
+            assert_eq!(buffer[(x, hints_row as u16)].fg, theme::cyan());
+            assert!(
+                buffer[(x, hints_row as u16)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+        }
+
+        // Short terminal omits mascot so heading and hints remain visible.
+        let mut short = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 7)).unwrap();
+        short.draw(|frame| app.draw(frame)).unwrap();
+        let short_text: String = short
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(short_text.contains("No agents."), "{short_text}");
+        assert!(short_text.contains("n start agent"), "{short_text}");
+    }
+
+    #[test]
+    fn agent_list_empty_worktrees_centers_mascot_and_hides_table_header() {
+        let mut app = App::new_test(LocalRepo {
+            root: "/missing/repo".into(),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.agent_list.open = true;
+        app.agent_list.choosing_worktree = true;
+
+        let width = 100u16;
+        let height = 26u16;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = buffer
+            .content()
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect();
+        let full_text = rows.join("\n");
+
+        assert!(!full_text.contains("Branch"), "{full_text}");
+        let heading_row = rows
+            .iter()
+            .position(|row| row.contains("No worktrees."))
+            .expect("empty worktrees heading should be rendered");
+        let heading_x =
+            rows[heading_row][..rows[heading_row].find("No worktrees.").unwrap()].width() as u16;
+        assert!(heading_x > 30, "expected centered heading, got {heading_x}");
+        assert_eq!(buffer[(heading_x, heading_row as u16)].fg, theme::green());
+        assert!(
+            buffer
+                .content()
+                .iter()
+                .any(|cell| cell.fg == theme::mascot_body()),
+            "empty worktrees should render mascot"
+        );
+        let hints_row = rows
+            .iter()
+            .position(|row| row.contains("N new worktree"))
+            .expect("empty worktrees hints should be rendered");
+        assert!(rows[hints_row].contains("Esc back"), "{}", rows[hints_row]);
+    }
+
+    #[test]
+    fn agent_list_empty_search_matches_filtered_pr_list_style() {
+        let mut app = App::new_test(LocalRepo {
+            root: "/missing/repo".into(),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.agent_list.open = true;
+        app.agent_list.sessions = vec![super::super::background_agent::AgentSession {
+            identity: "rui-agent-owner/repo-1".into(),
+            cwd: "/tmp/feature".into(),
+            state: "done".into(),
+            started_at: 0,
+            in_window: false,
+        }];
+        app.agent_list.search.text.insert_str("missing");
+
+        let width = 100u16;
+        let height = 24u16;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = buffer
+            .content()
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect();
+
+        let heading_row = rows
+            .iter()
+            .position(|row| row.contains("No agents matching \"missing\""))
+            .expect("filtered empty heading should be rendered");
+        let bang_x =
+            rows[heading_row][..rows[heading_row].find("! No agents").unwrap()].width() as u16;
+        assert!(bang_x > 20, "heading should be centered, got col {bang_x}");
+        assert_eq!(buffer[(bang_x, heading_row as u16)].fg, theme::yellow());
+        assert!(
+            buffer[(bang_x, heading_row as u16)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        let text_x = bang_x + 2;
+        assert_eq!(buffer[(text_x, heading_row as u16)].fg, theme::white());
+        assert!(
+            buffer[(text_x, heading_row as u16)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+
+        let full_text = rows.join("\n");
+        assert!(
+            full_text.contains("1 agent(s) hidden by search"),
+            "{full_text}"
+        );
+        let hints_row = rows
+            .iter()
+            .position(|row| row.contains("Esc clear search"))
+            .expect("clear search hint should be rendered");
+        let esc_x =
+            rows[hints_row][..rows[hints_row].find("Esc clear search").unwrap()].width() as u16;
+        assert_eq!(buffer[(esc_x, hints_row as u16)].fg, theme::cyan());
+
+        // When no sessions exist at all, omit the "0 agent(s) hidden" subtitle.
+        app.agent_list.sessions.clear();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let text_without_sessions: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(
+            text_without_sessions.contains("No agents matching \"missing\""),
+            "{text_without_sessions}"
+        );
+        assert!(
+            !text_without_sessions.contains("0 agent(s) hidden"),
+            "{text_without_sessions}"
+        );
     }
 }

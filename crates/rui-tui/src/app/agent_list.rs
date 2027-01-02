@@ -818,7 +818,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect::<String>();
         assert!(text.contains("missingagent"));
-        assert!(text.contains("No matching agents"));
+        assert!(text.contains("No agents matching \"missingagent\""));
         assert!(!text.contains("/tmp/auth"));
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         key(&mut app, 'j');

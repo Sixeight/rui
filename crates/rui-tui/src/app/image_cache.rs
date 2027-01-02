@@ -1,4 +1,15 @@
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU16;
+
+use ratatui::{
+    Frame,
+    buffer::{Buffer, CellDiffOption},
+    layout::Rect,
+};
+use ratatui_image::picker::{Picker, ProtocolType};
+
+const KITTY_PLACEHOLDER: char = '\u{10EEEE}';
+const UNIT_CELL_WIDTH: CellDiffOption = CellDiffOption::ForcedWidth(NonZeroU16::MIN);
 
 /// Decoded image paired with its pixel byte footprint for cache budgeting.
 pub struct LoadedImage {
@@ -17,6 +28,65 @@ impl LoadedImage {
 
     pub(crate) fn byte_size(&self) -> usize {
         self.byte_size
+    }
+
+    pub(crate) fn render(
+        &mut self,
+        frame: &mut Frame,
+        picker: &Picker,
+        full_slot: Rect,
+        visible_height: u16,
+        first_row: u16,
+        first_of_frame: bool,
+    ) -> bool {
+        let drawn = self.inner.render(
+            frame,
+            picker,
+            full_slot,
+            visible_height,
+            first_row,
+            first_of_frame,
+        );
+        if drawn && picker.protocol_type() == ProtocolType::Kitty {
+            // `mat`'s Kitty renderer prefixes the first placeholder cell with
+            // the graphics transmit escape sequence. Without a forced width of
+            // 1, ratatui 0.30's `BufferDiff` treats the escape sequence's
+            // string width as a multi-column grapheme and skips hundreds of
+            // following cells.
+            force_unit_width_for_kitty_placeholders(frame.buffer_mut(), full_slot, visible_height);
+        }
+        drawn
+    }
+}
+
+fn force_unit_width_for_kitty_placeholders(
+    buffer: &mut Buffer,
+    full_slot: Rect,
+    visible_height: u16,
+) {
+    let bounds = Rect::new(
+        full_slot.x,
+        full_slot.y,
+        full_slot.width,
+        full_slot.height.min(visible_height),
+    )
+    .intersection(*buffer.area());
+    for y in bounds.top()..bounds.bottom() {
+        let mut saw_placeholder = false;
+        for x in bounds.left()..bounds.right() {
+            let Some(cell) = buffer.cell_mut((x, y)) else {
+                break;
+            };
+            if cell.symbol().contains(KITTY_PLACEHOLDER) {
+                cell.set_diff_option(UNIT_CELL_WIDTH);
+                saw_placeholder = true;
+            } else {
+                break;
+            }
+        }
+        if !saw_placeholder {
+            break;
+        }
     }
 }
 
@@ -203,3 +273,78 @@ impl ImageCache {
 pub(crate) const MAX_IMAGE_FETCH_ATTEMPTS: u8 = 3;
 /// Ticks to wait before retrying a failed fetch (~3s at the fast tick rate).
 pub(crate) const IMAGE_RETRY_TICKS: usize = 40;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{
+        Terminal,
+        backend::TestBackend,
+        buffer::CellDiffOption,
+        layout::Rect,
+        style::{Color, Style},
+        text::{Line, Span},
+        widgets::Paragraph,
+    };
+    use ratatui_image::picker::{Picker, ProtocolType};
+
+    #[test]
+    fn kitty_render_forces_unit_cell_width_so_buffer_diff_preserves_following_cells() {
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
+        picker.set_protocol_type(ProtocolType::Kitty);
+
+        let pixels = image::RgbaImage::from_fn(64, 16, |x, y| {
+            let seed = (x.wrapping_mul(37) ^ y.wrapping_mul(91)) as u8;
+            image::Rgba([seed, seed.wrapping_mul(3), seed.wrapping_add(77), 255])
+        });
+        let mut loaded = LoadedImage::new(image::DynamicImage::ImageRgba8(pixels));
+        let mut terminal = Terminal::new(TestBackend::new(30, 3)).unwrap();
+        terminal
+            .draw(|frame| {
+                frame.render_widget(
+                    Paragraph::new(vec![
+                        Line::from("L|        |RIGHT"),
+                        Line::from(vec![
+                            Span::styled(
+                                " v1.45.0 ",
+                                Style::default().fg(Color::Yellow).bg(Color::DarkGray),
+                            ),
+                            Span::raw(" → "),
+                            Span::styled(
+                                " v1.48.0 ",
+                                Style::default().fg(Color::Yellow).bg(Color::DarkGray),
+                            ),
+                        ]),
+                    ]),
+                    frame.area(),
+                );
+                assert!(loaded.render(frame, &picker, Rect::new(2, 0, 8, 1), 1, 0, true));
+            })
+            .unwrap();
+
+        let backend_buf = terminal.backend().buffer();
+        for x in 2..10 {
+            let cell = backend_buf.cell((x, 0)).unwrap();
+            assert!(
+                cell.symbol().contains('\u{10EEEE}'),
+                "expected kitty placeholder at col {x}, got {:?}",
+                cell.symbol()
+            );
+            assert_eq!(
+                cell.diff_option,
+                CellDiffOption::ForcedWidth(std::num::NonZeroU16::MIN),
+                "expected unit forced width at col {x}"
+            );
+        }
+        let after_image: String = (10..16)
+            .map(|x| backend_buf.cell((x, 0)).unwrap().symbol())
+            .collect();
+        assert_eq!(after_image, "|RIGHT");
+
+        let second_row: String = (0..21)
+            .map(|x| backend_buf.cell((x, 1)).unwrap().symbol())
+            .collect();
+        assert_eq!(second_row, " v1.45.0  →  v1.48.0 ");
+    }
+}

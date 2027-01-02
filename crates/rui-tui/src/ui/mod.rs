@@ -901,6 +901,21 @@ pub(crate) fn render_half_block_rows(
     lines
 }
 
+fn mascot_frame_index(tick: usize, mood: MascotMood) -> u8 {
+    match mood {
+        MascotMood::Happy => match (tick / 3) % 12 {
+            6 => 1,
+            9 | 10 => 2,
+            _ => 0,
+        },
+    }
+}
+
+pub(crate) fn mascot_frame_changed(previous_tick: usize, current_tick: usize) -> bool {
+    mascot_frame_index(previous_tick, MascotMood::Happy)
+        != mascot_frame_index(current_tick, MascotMood::Happy)
+}
+
 pub fn mascot_lines_mood(tick: usize, mood: MascotMood) -> Vec<Line<'static>> {
     // 0=transparent, 1=body, 2=face disc, 3=eye, 4=beak/feet, 5=chest, 6=wing/tuft
     const ART_IDLE: ArtGrid = &[
@@ -936,12 +951,10 @@ pub fn mascot_lines_mood(tick: usize, mood: MascotMood) -> Vec<Line<'static>> {
         &[0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0],
     ];
 
-    let art = match mood {
-        MascotMood::Happy => match (tick / 3) % 12 {
-            6 => ART_BLINK,
-            9 | 10 => ART_WING_LIFT,
-            _ => ART_IDLE,
-        },
+    let art = match mascot_frame_index(tick, mood) {
+        1 => ART_BLINK,
+        2 => ART_WING_LIFT,
+        _ => ART_IDLE,
     };
 
     let palette = [

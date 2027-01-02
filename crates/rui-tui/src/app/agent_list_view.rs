@@ -164,7 +164,7 @@ impl App {
                 list.choosing_worktree,
                 list.search.query(),
                 list.sessions.len(),
-                list.refresh.is_some(),
+                self.agent_list_initial_loading(),
                 table_area,
             );
             draw_centered_empty_lines(frame, table_area, lines);
@@ -549,7 +549,7 @@ impl App {
             Some("Creating worktree")
         } else if list.launch.is_some() {
             Some("Starting Agent")
-        } else if list.refresh.is_some() {
+        } else if self.agent_list_refresh_indicator_visible() {
             Some("Loading agents")
         } else if list.details_refresh.is_some() {
             Some("Loading agent details")
@@ -1602,5 +1602,60 @@ mod tests {
             !text_without_sessions.contains("0 agent(s) hidden"),
             "{text_without_sessions}"
         );
+    }
+
+    #[tokio::test]
+    async fn agent_list_periodic_background_refresh_does_not_blank_empty_state_or_flash_footer() {
+        let mut app = App::new_test(LocalRepo {
+            root: "/missing/repo".into(),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.agent_list.open = true;
+        app.agent_list.last_refresh = Some(std::time::Instant::now());
+        app.agent_list.refresh = Some(tokio::spawn(async { Ok(Vec::new()) }));
+        while !app.agent_list.refresh.as_ref().unwrap().is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(app.poll_agent_list().await);
+
+        // Next periodic 2s background refresh starts while list is already loaded.
+        app.agent_list.refresh = Some(tokio::spawn(std::future::pending()));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(
+            text.contains("No agents."),
+            "periodic background refresh should not blank empty state: {text}"
+        );
+        assert!(
+            buffer
+                .content()
+                .iter()
+                .any(|cell| cell.fg == theme::mascot_body()),
+            "periodic background refresh should keep mascot visible"
+        );
+        assert!(
+            !text.contains("Loading agents"),
+            "periodic background refresh should not flash footer loading indicator: {text}"
+        );
+
+        // Manual refresh via `r` shows the footer indicator without blanking the empty state.
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('r'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let manual_text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(manual_text.contains("No agents."), "{manual_text}");
+        assert!(manual_text.contains("Loading agents"), "{manual_text}");
     }
 }

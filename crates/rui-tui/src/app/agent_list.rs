@@ -19,8 +19,10 @@ pub(super) struct AgentList {
     pub(super) sessions: Vec<AgentSession>,
     pub(super) worktrees: Vec<(PathBuf, String)>,
     pub(super) refresh: Option<JoinHandle<Result<Vec<AgentSession>>>>,
+    pub(super) loaded: bool,
+    pub(super) manual_refresh: bool,
     pub(super) launch: Option<JoinHandle<Result<LaunchedAgent>>>,
-    last_refresh: Option<std::time::Instant>,
+    pub(super) last_refresh: Option<std::time::Instant>,
     pub(super) error: Option<String>,
     pub(super) refresh_error: Option<String>,
     pub(super) switcher: super::agent_switcher::AgentSwitcher,
@@ -99,6 +101,7 @@ impl App {
         self.agent_list.choosing_worktree = false;
         self.agent_list.selected = 0;
         self.agent_list.last_refresh = None;
+        self.agent_list.manual_refresh = false;
         self.agent_list.last_details_refresh = None;
         self.agent_list.error = None;
         self.agent_list.refresh_error = None;
@@ -209,6 +212,7 @@ impl App {
                 self.agent_list.refresh_error = None;
                 self.refresh_agent_worktrees();
                 self.agent_list.last_refresh = None;
+                self.agent_list.manual_refresh = true;
                 self.agent_list.last_details_refresh = None;
             }
             KeyCode::Enter
@@ -402,6 +406,10 @@ impl App {
             .is_some_and(JoinHandle::is_finished)
             && let Some(handle) = self.agent_list.refresh.take()
         {
+            let was_loaded = self.agent_list.loaded;
+            let was_manual_refresh = std::mem::take(&mut self.agent_list.manual_refresh);
+            let prev_sessions = self.agent_list.sessions.clone();
+            let prev_error = self.agent_list.refresh_error.clone();
             match handle.await {
                 Ok(Ok(sessions)) => {
                     self.apply_agent_list_sessions(sessions);
@@ -417,7 +425,14 @@ impl App {
                     self.agent_list.refresh_error = Some(format!("Could not list agents: {error}"));
                 }
             }
-            changed = true;
+            self.agent_list.loaded = true;
+            if !was_loaded
+                || was_manual_refresh
+                || self.agent_list.sessions != prev_sessions
+                || self.agent_list.refresh_error != prev_error
+            {
+                changed = true;
+            }
         }
         if (self.agent_list.open || self.agent_list.switcher.open)
             && self.agent_list.refresh.is_none()
@@ -477,6 +492,29 @@ impl App {
             || self.agent_list.refresh.is_some()
             || self.agent_list.create_worktree.is_some()
             || self.agent_list.details_refresh.is_some()
+    }
+
+    pub(super) fn agent_list_initial_loading(&self) -> bool {
+        !self.agent_list.loaded && self.agent_list.refresh.is_some()
+    }
+
+    pub(super) fn agent_list_refresh_indicator_visible(&self) -> bool {
+        self.agent_list.refresh.is_some()
+            && (!self.agent_list.loaded || self.agent_list.manual_refresh)
+    }
+
+    pub(super) fn agent_list_mascot_visible(&self) -> bool {
+        let list = &self.agent_list;
+        if !list.open {
+            return false;
+        }
+        if list.choosing_worktree {
+            list.worktrees.is_empty()
+        } else {
+            list.sessions.is_empty()
+                && list.search.query().is_empty()
+                && !self.agent_list_initial_loading()
+        }
     }
 
     pub(crate) fn worktree_agent_instruction_label(&self) -> Option<String> {
@@ -978,6 +1016,27 @@ mod tests {
         key(&mut app, 'n');
         assert!(app.agent_list.stop_target.is_none());
         assert!(!app.agent_list.choosing_worktree);
+    }
+
+    #[tokio::test]
+    async fn agent_list_unchanged_background_refresh_does_not_request_redraw() {
+        let mut app = app();
+        app.agent_list.open = true;
+        app.agent_list.last_refresh = Some(std::time::Instant::now());
+
+        // Initial load marks the list loaded and requests a redraw.
+        app.agent_list.refresh = Some(tokio::spawn(async { Ok(Vec::new()) }));
+        while !app.agent_list.refresh.as_ref().unwrap().is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(app.poll_agent_list().await);
+
+        // Subsequent unchanged background refresh stays silent.
+        app.agent_list.refresh = Some(tokio::spawn(async { Ok(Vec::new()) }));
+        while !app.agent_list.refresh.as_ref().unwrap().is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(!app.poll_agent_list().await);
     }
 
     #[tokio::test]

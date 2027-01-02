@@ -861,6 +861,26 @@ impl App {
             diff_view_mode_flash(self.diff_view_mode, self.current_review_diff_panel_width());
         self.flash_message = Some((label.to_string(), self.tick_count + 30));
     }
+
+    /// Toggle side-by-side connector gutter style: cells ↔ classic divider.
+    pub(super) fn cycle_side_ribbon_mode(&mut self) {
+        self.side_ribbon_mode = self.side_ribbon_mode.toggle();
+        let label = self.side_ribbon_mode.label();
+        self.set_flash_message(format!("Side-by-side ribbons: {label}"));
+    }
+
+    /// Toggle smart lockfile dependency delta view ↔ raw lockfile diff.
+    pub(super) fn toggle_lockfile_raw_mode(&mut self) {
+        self.lockfile_raw_mode = !self.lockfile_raw_mode;
+        self.reset_diff_scroll();
+        self.versions.bump_comments();
+        let msg = if self.lockfile_raw_mode {
+            "Lockfile view: raw diff (vx for smart)"
+        } else {
+            "Lockfile view: smart delta (vx for raw)"
+        };
+        self.set_flash_message(msg.to_string());
+    }
 }
 
 fn diff_view_mode_flash(mode: DiffViewMode, panel_width: u16) -> &'static str {

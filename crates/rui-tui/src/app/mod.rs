@@ -318,6 +318,7 @@ struct UnifiedTotalKey {
     hide_resolved: bool,
     show_comments: bool,
     ignore_whitespace: bool,
+    lockfile_raw_mode: bool,
     wrap_width: usize,
     code_wrap_width: Option<usize>,
 }
@@ -327,6 +328,8 @@ struct SideBySideTotalKey {
     annotation: AnnotatedDiffKey,
     panel_width: u16,
     wrap_lines: bool,
+    ribbon_mode: crate::ui::review_view::SideRibbonMode,
+    lockfile_raw_mode: bool,
 }
 
 type FileListCounts = Arc<Vec<(usize, usize)>>;
@@ -721,6 +724,8 @@ pub struct App {
     ci_filter_popup_pending: CiFilter,
     show_whitespace: bool,
     diff_wrap_lines: bool,
+    side_ribbon_mode: crate::ui::review_view::SideRibbonMode,
+    lockfile_raw_mode: bool,
     adaptive_context: bool,
     /// Expanded adaptive-fold runs keyed by (file_index, annotated line start).
     adaptive_fold_expanded: HashSet<(usize, usize)>,

@@ -641,6 +641,14 @@ impl App {
         self.diff_wrap_lines
     }
 
+    pub(crate) fn side_ribbon_mode(&self) -> crate::ui::review_view::SideRibbonMode {
+        self.side_ribbon_mode
+    }
+
+    pub fn lockfile_raw_mode(&self) -> bool {
+        self.lockfile_raw_mode
+    }
+
     pub fn file_source_for_highlight(&self, file_path: &str) -> Option<String> {
         let root = self
             .worktree_path

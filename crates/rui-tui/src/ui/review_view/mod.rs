@@ -14,6 +14,7 @@ mod panel;
 mod popups;
 pub(crate) mod render_cache;
 mod side_by_side;
+pub(crate) use side_by_side::SideRibbonMode;
 pub(crate) mod syntax;
 mod table_images;
 mod text_input;

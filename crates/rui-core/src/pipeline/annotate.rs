@@ -932,6 +932,8 @@ pub fn annotate_diff_with_test_flag(
         }
     }
 
+    pair_same_file_moved_edits(&mut lines, moved_map, file_index);
+
     let mut result = AnnotatedDiff {
         lines,
         paired_blocks,
@@ -941,6 +943,128 @@ pub fn annotate_diff_with_test_flag(
     };
     result.substitutions = crate::pipeline::substitution::detect_substitutions(&result);
     result
+}
+
+/// Pair edited lines sitting inside a same-file moved-with-edits block so the
+/// main diff view emphasizes only the tweaked tokens (e.g. `16` → `24`).
+fn pair_same_file_moved_edits(
+    lines: &mut [AnnotatedLine],
+    moved_map: &MovedCodeMap,
+    file_index: usize,
+) {
+    if moved_map.is_empty() {
+        return;
+    }
+
+    let mut blocks_to_pair: Vec<(u64, u64, u64, u64)> = Vec::new();
+    let mut seen_ranges: HashSet<(u64, u64)> = HashSet::new();
+    for line in lines.iter() {
+        if line.kind != AnnotatedLineKind::Removed {
+            continue;
+        }
+        let Some(block) = moved_map.block(file_index, line.diff_idx) else {
+            continue;
+        };
+        if block.partner_file_index != file_index || block.similarity_percent >= 100 {
+            continue;
+        }
+        let Some(partner) = moved_map.partner(file_index, line.diff_idx) else {
+            continue;
+        };
+        let Some(reverse) = moved_map.block(file_index, partner.partner_diff_idx) else {
+            continue;
+        };
+        if seen_ranges.insert((reverse.partner_start_line, block.partner_start_line)) {
+            blocks_to_pair.push((
+                reverse.partner_start_line,
+                reverse.partner_end_line,
+                block.partner_start_line,
+                block.partner_end_line,
+            ));
+        }
+    }
+
+    if blocks_to_pair.is_empty() {
+        return;
+    }
+
+    // Collect candidate unmoved lines in a single O(N) pass, sorted by line number.
+    let mut rem_candidates: Vec<(u64, usize)> = Vec::new();
+    let mut add_candidates: Vec<(u64, usize)> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if line.is_moved || line.paired_content.is_some() {
+            continue;
+        }
+        match line.kind {
+            AnnotatedLineKind::Removed => {
+                if let Some(n) = line.old_line {
+                    rem_candidates.push((n, idx));
+                }
+            }
+            AnnotatedLineKind::Added => {
+                if let Some(n) = line.new_line {
+                    add_candidates.push((n, idx));
+                }
+            }
+            _ => {}
+        }
+    }
+    if rem_candidates.is_empty() || add_candidates.is_empty() {
+        return;
+    }
+    rem_candidates.sort_unstable_by_key(|&(n, _)| n);
+    add_candidates.sort_unstable_by_key(|&(n, _)| n);
+
+    for (rem_start, rem_end, add_start, add_end) in blocks_to_pair {
+        let r_lo = rem_candidates.partition_point(|&(n, _)| n < rem_start);
+        let r_hi = rem_candidates.partition_point(|&(n, _)| n <= rem_end);
+        let a_lo = add_candidates.partition_point(|&(n, _)| n < add_start);
+        let a_hi = add_candidates.partition_point(|&(n, _)| n <= add_end);
+        let rem_slice = &rem_candidates[r_lo..r_hi];
+        let add_slice = &add_candidates[a_lo..a_hi];
+        if rem_slice.is_empty()
+            || add_slice.is_empty()
+            || rem_slice.len() > 32
+            || add_slice.len() > 32
+        {
+            continue;
+        }
+
+        let rem_indices: Vec<usize> = rem_slice.iter().map(|&(_, idx)| idx).collect();
+        let add_indices: Vec<usize> = add_slice.iter().map(|&(_, idx)| idx).collect();
+
+        let rem_texts: Vec<&str> = rem_indices
+            .iter()
+            .map(|&idx| lines[idx].content.as_str())
+            .collect();
+        let add_texts: Vec<&str> = add_indices
+            .iter()
+            .map(|&idx| lines[idx].content.as_str())
+            .collect();
+        let (rem_pairs, add_pairs) = align_lines_in_block(&rem_texts, &add_texts);
+
+        let rem_updates: Vec<(usize, String)> = rem_indices
+            .iter()
+            .zip(rem_pairs.iter())
+            .filter_map(|(&idx, paired)| {
+                paired.map(|add_pos| (idx, lines[add_indices[add_pos]].content.clone()))
+            })
+            .collect();
+        let add_updates: Vec<(usize, String)> = add_indices
+            .iter()
+            .zip(add_pairs.iter())
+            .filter_map(|(&idx, paired)| {
+                paired.map(|rem_pos| (idx, lines[rem_indices[rem_pos]].content.clone()))
+            })
+            .collect();
+
+        for (idx, paired) in rem_updates {
+            lines[idx].paired_content = Some(paired);
+        }
+        for (idx, paired) in add_updates {
+            lines[idx].paired_content = Some(paired);
+        }
+    }
 }
 
 /// Lower changes that only apply a PR-wide rename, keeping public API visible.
@@ -2696,5 +2820,57 @@ mod tests {
         // LIS chooses (1->0) and (2->1) so those two pairs align horizontally
         assert!(rows.contains(&(Some(1), Some(0))));
         assert!(rows.contains(&(Some(2), Some(1))));
+    }
+
+    #[test]
+    fn pair_same_file_moved_edits_populates_paired_content_for_tweaked_line() {
+        let patch = "\
+@@ -1,12 +1,12 @@
+-fn render_card() {
+-    let title = \"card\";
+-    let padding = 16;
+-    let border = 2;
+-    draw(title, padding, border);
+-}
+ fn stay() {
+     keep();
+ }
++fn render_card() {
++    let title = \"card\";
++    let padding = 24;
++    let border = 2;
++    draw(title, padding, border);
++}";
+        let file = crate::types::DiffFile::from_patch("src/renderer.rs", patch, "modified");
+        let moved = crate::moved::detect_moved_code(std::slice::from_ref(&file), 2);
+        let annotated = annotate_diff(
+            &file.hunks,
+            &moved,
+            0,
+            &[],
+            &[],
+            "src/renderer.rs",
+            false,
+            None,
+        );
+
+        let rem_edit = annotated
+            .lines
+            .iter()
+            .find(|l| l.kind == AnnotatedLineKind::Removed && l.content.contains("padding = 16"))
+            .expect("removed edited line");
+        let add_edit = annotated
+            .lines
+            .iter()
+            .find(|l| l.kind == AnnotatedLineKind::Added && l.content.contains("padding = 24"))
+            .expect("added edited line");
+        assert_eq!(
+            rem_edit.paired_content.as_deref(),
+            Some("    let padding = 24;")
+        );
+        assert_eq!(
+            add_edit.paired_content.as_deref(),
+            Some("    let padding = 16;")
+        );
     }
 }

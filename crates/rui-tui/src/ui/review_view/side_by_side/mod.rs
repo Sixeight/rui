@@ -1,8 +1,10 @@
 mod comments;
+mod connector;
 mod layout;
 mod render;
 
 use comments::*;
+pub(crate) use connector::SideRibbonMode;
 #[cfg(test)]
 pub(super) use layout::build_side_by_side_from_annotated;
 use layout::*;
@@ -49,9 +51,9 @@ use super::syntax::{
     append_line_length_marker, bg_added, bg_comment_card, bg_diff_file_header, bg_empty, bg_fold,
     bg_hunk_header, bg_moved_added, bg_moved_removed, bg_pending, bg_range_selection, bg_removed,
     brighten_color, cursor_bg, fg_comment_bar, fg_comment_body, fg_comment_border,
-    fg_comment_header, fg_hunk_sep, fg_line_number, fg_panel_separator, fg_pending_bar,
-    fg_pending_body, fg_pending_border, fg_pending_header, find_syntax,
-    precompute_file_highlights_with_source, review_border, side_cell_to_line,
+    fg_comment_header, fg_hunk_sep, fg_line_number, fg_pending_bar, fg_pending_body,
+    fg_pending_border, fg_pending_header, find_syntax, precompute_file_highlights_with_source,
+    review_border, side_cell_to_line,
 };
 use super::unified::{
     adaptive_hidden_runs_for_rendering, record_hunk_body_expand_targets, remaining_hidden_gap,
@@ -87,9 +89,10 @@ pub(super) struct SideBySideRow {
     pub(super) wrap_offset: usize,
 }
 
-fn side_code_column_width(panel_width: u16, max_line: u64) -> usize {
+fn side_code_column_width(panel_width: u16, max_line: u64, ribbon_mode: SideRibbonMode) -> usize {
     let inner_w = panel_width.saturating_sub(2);
-    let half_w = inner_w.saturating_sub(1) / 2;
+    let connector_w = connector::connector_gutter_width(inner_w, ribbon_mode);
+    let half_w = inner_w.saturating_sub(connector_w) / 2;
     let ln_w = if max_line == 0 {
         0
     } else {
@@ -99,8 +102,13 @@ fn side_code_column_width(panel_width: u16, max_line: u64) -> usize {
     (half_w.saturating_sub(prefix) as usize).max(1)
 }
 
-fn side_code_wrap_width(panel_width: u16, max_line: u64, wrap_lines: bool) -> Option<usize> {
-    wrap_lines.then(|| side_code_column_width(panel_width, max_line))
+fn side_code_wrap_width(
+    panel_width: u16,
+    max_line: u64,
+    wrap_lines: bool,
+    ribbon_mode: SideRibbonMode,
+) -> Option<usize> {
+    wrap_lines.then(|| side_code_column_width(panel_width, max_line, ribbon_mode))
 }
 
 struct SideLayoutSource<T> {
@@ -124,11 +132,14 @@ struct SideLayoutCache {
     source: SideLayoutSource<AnnotatedDiff>,
     breadcrumbs: Arc<Vec<Option<String>>>,
     code_wrap_width: Option<usize>,
+    ribbon_mode: SideRibbonMode,
+    lockfile_raw_mode: bool,
     rows: Arc<Vec<SideBySideRow>>,
     maps: DiffCursorMaps,
     diff_idx_map: Arc<HashMap<usize, usize>>,
     overview_markers: OverviewMarkers,
     hunk_header_rows: Arc<Vec<usize>>,
+    ribbons: Arc<connector::RibbonIndex>,
 }
 
 type CachedSideLayout = (
@@ -137,6 +148,7 @@ type CachedSideLayout = (
     Arc<HashMap<usize, usize>>,
     OverviewMarkers,
     Arc<Vec<usize>>,
+    Arc<connector::RibbonIndex>,
 );
 
 thread_local! {
@@ -148,6 +160,8 @@ fn cached_side_layout(
     breadcrumbs: &Arc<Vec<Option<String>>>,
     width: u16,
     code_wrap_width: Option<usize>,
+    ribbon_mode: SideRibbonMode,
+    lockfile_raw_mode: bool,
 ) -> Option<CachedSideLayout> {
     SIDE_LAYOUT_CACHE.with(|cache| {
         let cache = cache.borrow();
@@ -155,6 +169,8 @@ fn cached_side_layout(
         if cache.source.matches(annotated, width)
             && Arc::ptr_eq(&cache.breadcrumbs, breadcrumbs)
             && cache.code_wrap_width == code_wrap_width
+            && cache.ribbon_mode == ribbon_mode
+            && cache.lockfile_raw_mode == lockfile_raw_mode
         {
             Some((
                 Arc::clone(&cache.rows),
@@ -162,6 +178,7 @@ fn cached_side_layout(
                 Arc::clone(&cache.diff_idx_map),
                 Arc::clone(&cache.overview_markers),
                 Arc::clone(&cache.hunk_header_rows),
+                Arc::clone(&cache.ribbons),
             ))
         } else {
             None
@@ -191,31 +208,46 @@ fn build_side_layout_indices(
     (overview_markers, hunk_header_rows)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn store_side_layout(
     annotated: Arc<AnnotatedDiff>,
     breadcrumbs: Arc<Vec<Option<String>>>,
     width: u16,
     code_wrap_width: Option<usize>,
+    ribbon_mode: SideRibbonMode,
+    lockfile_raw_mode: bool,
     rows: Arc<Vec<SideBySideRow>>,
     maps: DiffCursorMaps,
     diff_idx_map: Arc<HashMap<usize, usize>>,
-) -> (OverviewMarkers, Arc<Vec<usize>>) {
+    moved_code: &MovedCodeMap,
+    file_index: usize,
+) -> (
+    OverviewMarkers,
+    Arc<Vec<usize>>,
+    Arc<connector::RibbonIndex>,
+) {
     let (overview_markers, hunk_header_rows) = build_side_layout_indices(&rows);
     let overview_markers = Arc::new(overview_markers);
     let hunk_header_rows = Arc::new(hunk_header_rows);
+    let ribbons = Arc::new(connector::extract_ribbon_spans(
+        &rows, moved_code, file_index,
+    ));
     SIDE_LAYOUT_CACHE.with(|cache| {
         *cache.borrow_mut() = Some(SideLayoutCache {
             source: SideLayoutSource::new(annotated, width),
             breadcrumbs,
             code_wrap_width,
+            ribbon_mode,
+            lockfile_raw_mode,
             rows,
             maps,
             diff_idx_map,
             overview_markers: Arc::clone(&overview_markers),
             hunk_header_rows: Arc::clone(&hunk_header_rows),
+            ribbons: Arc::clone(&ribbons),
         });
     });
-    (overview_markers, hunk_header_rows)
+    (overview_markers, hunk_header_rows, ribbons)
 }
 
 fn side_hunk_header_display_name(row: &SideBySideRow) -> Option<&str> {
@@ -497,16 +529,69 @@ mod tests {
             Arc::clone(&breadcrumbs),
             120,
             None,
+            SideRibbonMode::Cells,
+            false,
             Arc::new(Vec::new()),
             app.diff_cursor_maps(),
             Arc::clone(&diff_idx_map),
+            &MovedCodeMap::empty(),
+            0,
         );
 
-        let (_, _, cached_index, _, _) =
-            cached_side_layout(&annotated, &breadcrumbs, 120, None).unwrap();
+        let (_, _, cached_index, _, _, _) = cached_side_layout(
+            &annotated,
+            &breadcrumbs,
+            120,
+            None,
+            SideRibbonMode::Cells,
+            false,
+        )
+        .unwrap();
         assert!(Arc::ptr_eq(&cached_index, &diff_idx_map));
-        assert!(cached_side_layout(&annotated, &breadcrumbs, 80, None).is_none());
-        assert!(cached_side_layout(&annotated, &breadcrumbs, 120, Some(40)).is_none());
+        assert!(
+            cached_side_layout(
+                &annotated,
+                &breadcrumbs,
+                80,
+                None,
+                SideRibbonMode::Cells,
+                false
+            )
+            .is_none()
+        );
+        assert!(
+            cached_side_layout(
+                &annotated,
+                &breadcrumbs,
+                120,
+                Some(40),
+                SideRibbonMode::Cells,
+                false,
+            )
+            .is_none()
+        );
+        assert!(
+            cached_side_layout(
+                &annotated,
+                &breadcrumbs,
+                120,
+                None,
+                SideRibbonMode::Classic,
+                false,
+            )
+            .is_none()
+        );
+        assert!(
+            cached_side_layout(
+                &annotated,
+                &breadcrumbs,
+                120,
+                None,
+                SideRibbonMode::Cells,
+                true
+            )
+            .is_none()
+        );
         SIDE_LAYOUT_CACHE.with(|cache| *cache.borrow_mut() = None);
     }
 
@@ -563,9 +648,13 @@ mod tests {
             Arc::clone(&breadcrumbs),
             120,
             None,
+            SideRibbonMode::Cells,
+            false,
             Arc::new(Vec::new()),
             app.diff_cursor_maps(),
             diff_idx_map,
+            &MovedCodeMap::empty(),
+            0,
         );
         let mut samples = Vec::new();
         for _ in 0..9 {
@@ -576,6 +665,8 @@ mod tests {
                     black_box(&breadcrumbs),
                     120,
                     None,
+                    SideRibbonMode::Cells,
+                    false,
                 ));
             }
             samples.push(started.elapsed().as_secs_f64() / 100_000.0);
@@ -837,6 +928,7 @@ mod tests {
             moved_code: app.moved_code(),
             comment_wrap_width: 80,
             code_wrap_width: None,
+            lockfile_raw_mode: false,
         };
         let (_, _, maps) =
             build_side_by_side_layout(&annotated, &[], &[], 0, usize::MAX, &input, &[]);
@@ -1175,6 +1267,7 @@ mod tests {
             moved_code: app.moved_code(),
             comment_wrap_width: 80,
             code_wrap_width: None,
+            lockfile_raw_mode: false,
         };
         let (rows, _, _) =
             build_side_by_side_layout(&annotated, &[], &[], 0, usize::MAX, &input, &[]);
@@ -1232,6 +1325,7 @@ mod tests {
             moved_code: app.moved_code(),
             comment_wrap_width: 80,
             code_wrap_width: Some(10),
+            lockfile_raw_mode: false,
         };
         let (rows, total, maps) =
             build_side_by_side_layout(&annotated, &[], &[], 0, usize::MAX, &input, &[]);
@@ -1333,10 +1427,11 @@ mod tests {
             .unwrap();
         let buf = terminal.backend().buffer();
         // Both sides' line numbers, gutters, and trailing empty space must have selection bg.
+        // At width 100 (inner 98) with a 4-col connector gutter, the left pane spans x=1..=47.
         assert_eq!(buf.cell((1, 3)).unwrap().bg, bg_range_selection());
         assert_eq!(buf.cell((3, 3)).unwrap().bg, bg_range_selection());
-        assert_eq!(buf.cell((48, 3)).unwrap().bg, bg_range_selection());
-        assert_eq!(buf.cell((48, 4)).unwrap().bg, bg_range_selection());
+        assert_eq!(buf.cell((47, 3)).unwrap().bg, bg_range_selection());
+        assert_eq!(buf.cell((47, 4)).unwrap().bg, bg_range_selection());
         assert_eq!(buf.cell((98, 4)).unwrap().bg, bg_range_selection());
         SIDE_LAYOUT_CACHE.with(|cache| *cache.borrow_mut() = None);
     }
@@ -1371,7 +1466,7 @@ mod tests {
             })
             .expect("expanded context row should render");
         assert_eq!(
-            buf.cell((48, exp_y)).unwrap().bg,
+            buf.cell((47, exp_y)).unwrap().bg,
             crate::ui::theme::expanded_context_bg()
         );
         assert_eq!(
@@ -1599,6 +1694,7 @@ mod tests {
             moved_code: app.moved_code(),
             code_wrap_width: None,
             comment_wrap_width: 60,
+            lockfile_raw_mode: false,
         };
         // Rows: 0=Hunk0, 1=line_20, 2=old/new_21, 3=line_22, 4=line_23, 5=HunkSep, 6=Hunk1, 7=line_60, 8=old/new_61, 9=line_62, 10=line_63.
         let (_, _, maps) =
@@ -1648,6 +1744,7 @@ mod tests {
             moved_code: app.moved_code(),
             code_wrap_width: None,
             comment_wrap_width: 60,
+            lockfile_raw_mode: false,
         };
         let (rows, _, maps) =
             build_side_by_side_layout(&annotated, &[], &[], 0, usize::MAX, &input, &[]);
@@ -1664,5 +1761,98 @@ mod tests {
             &rows[8].left,
             SideCell::HunkHeader(_, _, _, Some(34))
         ));
+    }
+
+    #[test]
+    fn smart_lockfile_side_by_side_shows_delta_view_and_toggles_to_raw() {
+        let patch = "\
+@@ -1,6 +1,11 @@
+ [[package]]
+ name = \"serde\"
+-version = \"1.0.197\"
++version = \"1.0.217\"
++
++[[package]]
++name = \"zstd\"
++version = \"0.13.2\"";
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.set_diff_files_for_test(vec![DiffFile::from_patch("Cargo.lock", patch, "modified")]);
+
+        let (annotated, breadcrumbs) = app.get_or_compute_cached_annotation_bundle(0).unwrap();
+        let input_smart = SideLayoutInput {
+            files: app.diff_files(),
+            file_index: 0,
+            comments_version: app.comments_version(),
+            syntax_ctx: (app.syntax_set(), app.theme()),
+            ignore_whitespace: false,
+            expanded_ranges: app.expanded_ranges(),
+            adaptive_fold_expanded: app.adaptive_fold_expanded(),
+            density_mode: app.density_mode(),
+            density_fold_expanded: app.density_fold_expanded(),
+            indent_fold_expanded: app.indent_fold_expanded(),
+            moved_code: app.moved_code(),
+            comment_wrap_width: 60,
+            code_wrap_width: None,
+            lockfile_raw_mode: false,
+        };
+        let (smart_rows, _, _) = build_side_by_side_layout(
+            &annotated,
+            &[],
+            &[],
+            0,
+            usize::MAX,
+            &input_smart,
+            &breadcrumbs,
+        );
+        assert!(
+            smart_rows.iter().any(
+                |r| matches!(&r.left, SideCell::Header(h) if h.contains("Upgraded / Changed (1)"))
+            ),
+            "expected Upgraded section header in smart view"
+        );
+        assert!(
+            smart_rows.iter().any(|r| matches!(&r.right, SideCell::Added(s, Some(_)) if s.contains("serde") && s.contains("1.0.217") && s.contains("[patch]"))),
+            "expected serde patch upgrade row with paired content"
+        );
+        assert!(
+            smart_rows.iter().any(|r| matches!(&r.left, SideCell::Empty) && matches!(&r.right, SideCell::Added(s, None) if s.contains("zstd") && s.contains("[+new]"))),
+            "expected zstd added row"
+        );
+        assert!(
+            !smart_rows
+                .iter()
+                .any(|r| matches!(&r.left, SideCell::Context(s) if s.contains("[[package]]"))),
+            "raw lockfile lines should be hidden in smart mode"
+        );
+
+        let input_raw = SideLayoutInput {
+            lockfile_raw_mode: true,
+            ..input_smart
+        };
+        let (raw_rows, _, _) = build_side_by_side_layout(
+            &annotated,
+            &[],
+            &[],
+            0,
+            usize::MAX,
+            &input_raw,
+            &breadcrumbs,
+        );
+        assert!(
+            raw_rows
+                .iter()
+                .any(|r| matches!(&r.left, SideCell::Header(h) if h.contains("vx smart"))),
+            "expected raw mode hint header"
+        );
+        assert!(
+            raw_rows
+                .iter()
+                .any(|r| matches!(&r.left, SideCell::Context(s) if s.contains("[[package]]"))),
+            "raw lockfile lines should appear in raw mode"
+        );
     }
 }

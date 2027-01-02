@@ -36,6 +36,9 @@ libghostty-vt = { path = "third_party/libghostty-rs/crates/libghostty-vt", defau
 portable-pty = "0.9"
 similar = "2"
 base64 = "0.22"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+resvg = "0.48"
+tiny-skia = "0.12"
 pulldown-cmark = "0.12"
 ratatui-image = { version = "12", default-features = false, features = ["image-defaults", "crossterm"] }
 image = "0.25"

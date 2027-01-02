@@ -31,6 +31,7 @@ struct CacheKey {
     background: Option<Color>,
     syntax_context: Option<(usize, usize)>,
     theme_mode: ThemeMode,
+    mermaid_images: bool,
 }
 
 type MarkdownLink = (String, String);
@@ -87,6 +88,7 @@ impl MarkdownState {
                 )
             }),
             theme_mode: theme::mode(),
+            mermaid_images: crate::rich::mermaid_images_enabled(),
         }
     }
 
@@ -122,7 +124,14 @@ impl MarkdownState {
         bg: Option<Color>,
         syntax_ctx: Option<(&SyntaxSet, &Theme)>,
     ) -> (Vec<ContentBlock>, Vec<(String, String)>) {
-        let markdown = table_media::normalize_table_media(&self.prepare_markdown(text));
+        let mut prepared = self.prepare_markdown(text);
+        if crate::rich::mermaid_images_enabled() {
+            prepared = crate::rich::mermaid::rewrite_mermaid_fences_to_images(
+                &prepared,
+                theme::is_light(),
+            );
+        }
+        let markdown = table_media::normalize_table_media(&prepared);
         let links = extract_markdown_link_labels(&markdown);
         let blocks = quotes::render_blocks_with_quotes(
             &mut self.renderer,

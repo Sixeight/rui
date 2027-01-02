@@ -213,6 +213,19 @@ pub(super) fn render_image_overlays(
                 let hint_width = unicode_width::UnicodeWidthStr::width(hint)
                     .min(usize::from(full_slot.width)) as u16;
                 let hint_area = Rect::new(full_slot.x, screen_y, hint_width, 1);
+                // Preserve any Kitty graphics transmit escape sequence carried by the
+                // image's first cell so the overlay badge never swallows an image upload
+                // (for example right after closing `zi` zoom while the cursor stays here).
+                let kitty_prefix =
+                    frame
+                        .buffer_mut()
+                        .cell((full_slot.x, screen_y))
+                        .and_then(|cell| {
+                            let sym = cell.symbol();
+                            sym.find('\u{10EEEE}')
+                                .filter(|&pos| pos > 0)
+                                .map(|pos| sym[..pos].to_string())
+                        });
                 frame.render_widget(
                     Paragraph::new(hint).style(
                         Style::default()
@@ -222,6 +235,15 @@ pub(super) fn render_image_overlays(
                     ),
                     hint_area,
                 );
+                if let Some(mut prefix) = kitty_prefix
+                    && let Some(cell) = frame.buffer_mut().cell_mut((full_slot.x, screen_y))
+                {
+                    prefix.push_str(cell.symbol());
+                    cell.set_symbol(&prefix);
+                    cell.set_diff_option(ratatui::buffer::CellDiffOption::ForcedWidth(
+                        std::num::NonZeroU16::MIN,
+                    ));
+                }
             }
         }
     }
@@ -640,6 +662,66 @@ mod tests {
                 "column={column}: stale Z: zoom hint in {top_row:?}"
             );
         }
+    }
+
+    #[test]
+    fn image_overlay_hint_preserves_kitty_transmit_sequence_on_first_cell() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: "/tmp/repo".into(),
+            owner: "owner".into(),
+            repo: "repo".into(),
+        });
+        app.set_review_pr_for_test(crate::types::PullRequest::for_test("owner", "repo", 1));
+        app.handle_key_for_test(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+        assert_eq!(app.diff_focus(), DiffFocus::DiffContent);
+
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
+        picker.set_protocol_type(ProtocolType::Kitty);
+        app.set_image_picker(picker);
+
+        let url = "https://example.com/mermaid.png".to_string();
+        app.set_conv_media_map(vec![Some(url.clone())]);
+        app.request_image_fetch(&url);
+        *app.image_cache().borrow_mut().get_mut(&url).unwrap() = ImageState::Loaded(Box::new(
+            crate::app::LoadedImage::new(image::DynamicImage::new_rgba8(640, 256)),
+        ));
+
+        let placement = ImagePlacement {
+            row: 0,
+            column: 0,
+            width: 60,
+            height: 16,
+            url: url.clone(),
+        };
+        let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_image_overlays(
+                    frame,
+                    &app,
+                    std::slice::from_ref(&placement),
+                    Rect::new(0, 0, 60, 16),
+                    0,
+                )
+            })
+            .unwrap();
+
+        let first_cell = terminal.backend().buffer().cell((0, 0)).unwrap().symbol();
+        assert!(
+            first_cell.contains("a=T,U=1,"),
+            "zi: zoom overlay wiped out Kitty transmit sequence on (0,0): got {first_cell:?}"
+        );
+        let top_row: String = (0..20)
+            .map(|x| terminal.backend().buffer().cell((x, 0)).unwrap().symbol())
+            .collect();
+        assert!(
+            top_row.contains(" zi: zoom "),
+            "expected zi: zoom badge intact on row 0, got {top_row:?}"
+        );
     }
 
     #[test]

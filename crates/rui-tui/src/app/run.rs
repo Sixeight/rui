@@ -1285,6 +1285,7 @@ impl App {
                     }
                     Event::Resize => {
                         self.clear_cached_terminal_size();
+                        self.refresh_image_picker_font_size();
                         clear_before_draw = true;
                         self.release_all_image_protocols();
                         needs_redraw = true;

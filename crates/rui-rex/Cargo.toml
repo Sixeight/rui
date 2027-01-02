@@ -1,0 +1,24 @@
+[package]
+name = "rui-rex"
+description = "Superlogical Rex block backend and Lua plugin powered by rui-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rui-core = { path = "../rui-core", default-features = false }
+rui-tree-sitter = { path = "../rui-tree-sitter" }
+anyhow.workspace = true
+base64.workspace = true
+portable-pty.workspace = true
+pulldown-cmark.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+syntect.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

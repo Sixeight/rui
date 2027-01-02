@@ -38,6 +38,7 @@ Integrations (used by background Agents and multiplexers):
   rui mcp --repo OWNER/REPO     Serve MCP tools over stdio for the running rui
   rui events --repo OWNER/REPO  Stream JSON events when PRs change in rui
   rui detach [--block BLOCK_ID] Detach the current Rex pane back to background
+  rui rex-block <COMMAND>       Manage and serve the Superlogical Rex Block plugin
 
 Configuration: $XDG_CONFIG_HOME/rui/config.toml (default: ~/.config/rui/config.toml)";
 
@@ -261,6 +262,21 @@ where
     })
 }
 
+fn rex_block_command<I>(args: I) -> Option<Result<rui_rex::cli::Command>>
+where
+    I: IntoIterator,
+    I::Item: Into<String>,
+{
+    let args: Vec<String> = args.into_iter().skip(1).map(Into::into).collect();
+    match args.first().map(String::as_str) {
+        Some("rex-block") => Some(rui_rex::cli::parse_args(args.into_iter().skip(1))),
+        Some("rex-plugin") => Some(rui_rex::cli::parse_args(
+            std::iter::once("plugin".to_string()).chain(args.into_iter().skip(1)),
+        )),
+        _ => None,
+    }
+}
+
 fn main() {
     const STACK_SIZE: usize = 128 * 1024 * 1024; // 128 MB
 
@@ -275,6 +291,15 @@ fn main() {
                 merge_ref,
             } => rui_core::local::run_waku_background_fetch(&root, &worktree, merge_ref.as_deref()),
         });
+        if let Err(error) = result {
+            eprintln!("Error: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if let Some(request) = rex_block_command(std::env::args()) {
+        let result = request.and_then(rui_rex::cli::run);
         if let Err(error) = result {
             eprintln!("Error: {error:#}");
             std::process::exit(1);
@@ -416,7 +441,8 @@ async fn run_application() -> Result<()> {
 mod tests {
     use super::{
         HELP, Info, RepoCommand, SetupCommand, StartupArgs, WakuBackgroundCommand, detach_command,
-        info_request, parse_startup_args, repo_command, setup_command, waku_background_command,
+        info_request, parse_startup_args, repo_command, rex_block_command, setup_command,
+        waku_background_command,
     };
 
     #[test]
@@ -511,6 +537,7 @@ mod tests {
             "doctor",
             "config init",
             "detach",
+            "rex-block",
         ] {
             assert!(HELP.contains(option), "{option}");
         }
@@ -567,6 +594,29 @@ mod tests {
                 .is_err()
         );
         assert!(detach_command(["rui", "#12"]).is_none());
+    }
+
+    #[test]
+    fn rex_block_subcommand_delegates_to_rui_rex_cli() {
+        assert!(rex_block_command(["rui", "#12"]).is_none());
+        assert_eq!(
+            rex_block_command(["rui", "rex-block", "--help"])
+                .unwrap()
+                .unwrap(),
+            rui_rex::cli::Command::Help
+        );
+        assert_eq!(
+            rex_block_command(["rui", "rex-plugin"]).unwrap().unwrap(),
+            rui_rex::cli::Command::Plugin
+        );
+        assert_eq!(
+            rex_block_command(["rui", "rex-block", "repo-info", "--dir", "/tmp/repo"])
+                .unwrap()
+                .unwrap(),
+            rui_rex::cli::Command::RepoInfo {
+                dir: Some(std::path::PathBuf::from("/tmp/repo")),
+            }
+        );
     }
 
     #[test]

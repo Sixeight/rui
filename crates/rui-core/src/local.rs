@@ -478,17 +478,29 @@ pub enum LocalDiffMode {
 
 #[tracing::instrument(skip_all)]
 pub fn detect_local_repo() -> Result<Option<LocalRepo>> {
-    detect_repo(true)
+    detect_repo(None, true)
+}
+
+/// Detect a git repository containing `dir` with a GitHub remote.
+#[tracing::instrument(skip_all)]
+pub fn detect_local_repo_at(dir: &Path) -> Result<Option<LocalRepo>> {
+    detect_repo(Some(dir), true)
 }
 
 /// Detect a git repository for `--local`, even when it has no GitHub remote.
 #[tracing::instrument(skip_all)]
 pub fn detect_local_git_repo() -> Result<Option<LocalRepo>> {
-    detect_repo(false)
+    detect_repo(None, false)
 }
 
-fn detect_repo(require_github_remote: bool) -> Result<Option<LocalRepo>> {
-    let Some(root) = detect_git_root()? else {
+/// Detect a git repository containing `dir`, even when it has no GitHub remote.
+#[tracing::instrument(skip_all)]
+pub fn detect_local_git_repo_at(dir: &Path) -> Result<Option<LocalRepo>> {
+    detect_repo(Some(dir), false)
+}
+
+fn detect_repo(dir: Option<&Path>, require_github_remote: bool) -> Result<Option<LocalRepo>> {
+    let Some(root) = detect_git_root(dir)? else {
         return Ok(None);
     };
 
@@ -504,11 +516,13 @@ fn detect_repo_at(root: PathBuf, require_github_remote: bool) -> Result<Option<L
     Ok(Some(build_local_repo(root, github_repo)))
 }
 
-fn detect_git_root() -> Result<Option<PathBuf>> {
-    let output = std::process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .context("Failed to run git rev-parse")?;
+fn detect_git_root(dir: Option<&Path>) -> Result<Option<PathBuf>> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["rev-parse", "--show-toplevel"]);
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    let output = cmd.output().context("Failed to run git rev-parse")?;
 
     if !output.status.success() {
         return Ok(None);
@@ -3216,5 +3230,53 @@ mod tool_command_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn detect_local_git_repo_at_detects_nested_dir_and_github_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let nested = root.join("src/sub");
+        std::fs::create_dir_all(&nested).unwrap();
+
+        for args in [
+            vec!["init", "-b", "main"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["config", "user.name", "test"],
+            vec!["config", "commit.gpgSign", "false"],
+        ] {
+            let out = std::process::Command::new("git")
+                .args(&args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        }
+
+        // Without a GitHub remote, detect_local_repo_at returns None while detect_local_git_repo_at succeeds.
+        assert!(super::detect_local_repo_at(&nested).unwrap().is_none());
+        let local_only = super::detect_local_git_repo_at(&nested).unwrap().unwrap();
+        assert_eq!(
+            local_only.root.canonicalize().unwrap(),
+            root.canonicalize().unwrap()
+        );
+        assert_eq!(local_only.owner, "local");
+
+        // Adding a GitHub remote makes detect_local_repo_at succeed with parsed owner/repo.
+        let out = std::process::Command::new("git")
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/Sixeight/rui.git",
+            ])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+
+        let with_remote = super::detect_local_repo_at(&nested).unwrap().unwrap();
+        assert_eq!(with_remote.owner, "Sixeight");
+        assert_eq!(with_remote.repo, "rui");
     }
 }

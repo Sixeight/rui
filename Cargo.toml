@@ -16,8 +16,8 @@ license = "MIT"
 repository = "https://github.com/Sixeight/rui"
 
 [workspace]
-members = ["crates/rui-core", "crates/rui-tui", "crates/rui-tree-sitter"]
-default-members = [".", "crates/rui-core", "crates/rui-tui", "crates/rui-tree-sitter"]
+members = ["crates/rui-core", "crates/rui-rex", "crates/rui-tui", "crates/rui-tree-sitter"]
+default-members = [".", "crates/rui-core", "crates/rui-rex", "crates/rui-tui", "crates/rui-tree-sitter"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -74,6 +74,7 @@ source-python = ["rui-tree-sitter/python"]
 
 [dependencies]
 rui-tree-sitter = { path = "crates/rui-tree-sitter", default-features = false }
+rui-rex = { path = "crates/rui-rex" }
 rui-tui = { path = "crates/rui-tui" }
 rui-core = { path = "crates/rui-core", features = ["telemetry"] }
 anyhow.workspace = true

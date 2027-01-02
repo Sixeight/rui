@@ -77,7 +77,7 @@ jobs:
           key: clippy-v2
 
       - name: Clippy
-        run: cargo clippy --locked -p rui -p rui-core -p rui-tui -p rui-tree-sitter --all-targets --no-deps -- -D warnings
+        run: cargo clippy --locked -p rui -p rui-core -p rui-rex -p rui-tui -p rui-tree-sitter --all-targets --no-deps -- -D warnings
 
   test:
     name: Test (ubuntu-latest)
@@ -132,7 +132,7 @@ jobs:
           key: test-v2
 
       - name: Test workspace
-        run: cargo test --locked -p rui -p rui-core -p rui-tui -p rui-tree-sitter
+        run: cargo test --locked -p rui -p rui-core -p rui-rex -p rui-tui -p rui-tree-sitter
 
   macos:
     name: Check & Test (macos-latest)
@@ -182,10 +182,10 @@ jobs:
           key: macos-v2
 
       - name: Clippy
-        run: cargo clippy --locked -p rui -p rui-core -p rui-tui -p rui-tree-sitter --all-targets --no-deps -- -D warnings
+        run: cargo clippy --locked -p rui -p rui-core -p rui-rex -p rui-tui -p rui-tree-sitter --all-targets --no-deps -- -D warnings
 
       - name: Test workspace
-        run: cargo test --locked -p rui -p rui-core -p rui-tui -p rui-tree-sitter
+        run: cargo test --locked -p rui -p rui-core -p rui-rex -p rui-tui -p rui-tree-sitter
 
   msrv:
     name: MSRV (1.90.0)

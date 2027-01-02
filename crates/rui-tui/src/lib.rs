@@ -4,6 +4,7 @@ pub mod event;
 pub mod markdown;
 pub mod rex_resume;
 mod rex_status;
+pub mod rich;
 pub mod session;
 pub mod types;
 pub mod ui;

@@ -198,6 +198,19 @@ pub(super) fn draw_markdown_preview(frame: &mut Frame, app: &App, area: ratatui:
 
     let max_w = content_area.width as usize;
     set_mermaid_width(u16::try_from(description_card_content_width(max_w)).unwrap_or(u16::MAX));
+
+    // When inline graphics are available, render Markdown Preview files containing
+    // Mermaid diagrams via `ContentBlock` + `render_image_overlays` so Mermaid
+    // diagrams display as crisp Retina SVGs.
+    if crate::rich::mermaid_images_enabled()
+        && app
+            .markdown_preview_content()
+            .to_ascii_lowercase()
+            .contains("mermaid")
+    {
+        draw_markdown_preview_with_mermaid_images(frame, app, area, content_area, focused);
+        return;
+    }
     let changes = app
         .diff_files()
         .get(app.diff_file_index())
@@ -329,6 +342,134 @@ pub(super) fn draw_markdown_preview(frame: &mut Frame, app: &App, area: ratatui:
     }
 
     frame.render_widget(Paragraph::new(visible), content_area);
+    crate::ui::scrollbar::render_border_scrollbar(
+        frame,
+        area,
+        lines.len(),
+        visible_height,
+        scroll,
+        focused,
+    );
+}
+
+fn draw_markdown_preview_with_mermaid_images(
+    frame: &mut Frame,
+    app: &App,
+    area: ratatui::layout::Rect,
+    content_area: ratatui::layout::Rect,
+    focused: bool,
+) {
+    let max_w = content_area.width as usize;
+    let content_width = description_card_content_width(max_w);
+    let prefix_cols = match max_w {
+        5.. => 4usize,
+        3..=4 => 2usize,
+        _ => 0usize,
+    };
+    let blocks = super::markdown::cached_markdown_to_content_blocks(
+        app.markdown_preview_content(),
+        fg_markdown_body(),
+        None,
+        app.comments_version(),
+        Some((app.syntax_set(), app.theme())),
+    );
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut image_positions: Vec<mat::ImagePlacement> = Vec::new();
+    let picker = app.image_picker_ref();
+
+    for block in blocks {
+        match block {
+            super::markdown::ContentBlock::Text(line) => {
+                lines.extend(description_card_lines(vec![line], max_w));
+            }
+            super::markdown::ContentBlock::Image { url, alt } => {
+                app.request_image_fetch(&url);
+                let mut cache = app.image_cache().borrow_mut();
+                let (loaded, slot_rows) = match cache.get_mut(&url) {
+                    Some(state) if matches!(&*state, crate::app::ImageState::Loaded(_)) => {
+                        app.protect_image_for_frame(&url);
+                        let rows = super::conversation::image_slot_rows_for_state(
+                            Some(state),
+                            u16::try_from(content_width).unwrap_or(u16::MAX),
+                            picker,
+                        );
+                        (true, rows)
+                    }
+                    _ => (false, 1),
+                };
+                drop(cache);
+                let start_row = lines.len();
+                for row in 0..slot_rows {
+                    let placeholder = if row == 0 && !loaded {
+                        Line::from(Span::styled(
+                            format!(
+                                "{}{}",
+                                crate::ui::icons::image_marker(),
+                                if alt.is_empty() { "image" } else { &alt }
+                            ),
+                            Style::default().fg(crate::ui::theme::dark_gray()),
+                        ))
+                    } else {
+                        Line::default()
+                    };
+                    lines.extend(description_card_lines(vec![placeholder], max_w));
+                }
+                if loaded {
+                    image_positions.push(mat::ImagePlacement {
+                        row: start_row,
+                        column: prefix_cols,
+                        width: content_width,
+                        height: slot_rows,
+                        url,
+                    });
+                }
+            }
+            super::markdown::ContentBlock::Table(table) => {
+                let start_row = lines.len();
+                let layout = super::table_images::layout_table(&table, content_width, app);
+                lines.extend(description_card_lines(layout.lines, max_w));
+                image_positions.extend(layout.images.into_iter().map(|mut img| {
+                    img.row += start_row;
+                    img.column += prefix_cols;
+                    img
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    if lines.is_empty() {
+        lines.extend(description_card_lines(
+            vec![Line::from(Span::styled(
+                "(empty)",
+                Style::default().fg(crate::ui::theme::dark_gray()),
+            ))],
+            max_w,
+        ));
+    }
+
+    app.set_pr_panel_total_lines(lines.len());
+    let visible_height = content_area.height as usize;
+    let max_scroll = lines.len().saturating_sub(visible_height);
+    let scroll = app.diff_scroll().min(max_scroll);
+    let cursor = app.diff_cursor().min(lines.len().saturating_sub(1));
+
+    let mut visible: Vec<Line> = lines
+        .iter()
+        .skip(scroll)
+        .take(visible_height)
+        .cloned()
+        .collect();
+    if focused {
+        let relative = cursor.saturating_sub(scroll);
+        if relative < visible.len() {
+            visible[relative] = select_preview_line(visible[relative].clone(), max_w);
+        }
+    }
+
+    frame.render_widget(Paragraph::new(visible), content_area);
+    super::conversation::render_image_overlays(frame, app, &image_positions, content_area, scroll);
     crate::ui::scrollbar::render_border_scrollbar(
         frame,
         area,

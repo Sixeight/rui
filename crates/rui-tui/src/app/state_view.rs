@@ -102,12 +102,64 @@ impl App {
         if self.images.picker.is_some() {
             return;
         }
-        let picker = if query_allowed {
+        let picker = if images_enabled() && crate::rich::is_rex_terminal() {
+            if let Some((fw, fh)) = crate::rich::terminal_font_size_for_picker() {
+                #[allow(deprecated)]
+                let mut p = Picker::from_fontsize((fw, fh).into());
+                p.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+                Some(p)
+            } else if query_allowed {
+                Picker::from_query_stdio().ok().or_else(|| {
+                    #[allow(deprecated)]
+                    let mut p = Picker::from_fontsize((8, 16).into());
+                    p.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+                    Some(p)
+                })
+            } else {
+                #[allow(deprecated)]
+                let mut p = Picker::from_fontsize((8, 16).into());
+                p.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+                Some(p)
+            }
+        } else if query_allowed {
             Picker::from_query_stdio().ok()
         } else {
             None
         };
+        let has_graphics = picker.as_ref().is_some_and(|p| {
+            !matches!(
+                p.protocol_type(),
+                ratatui_image::picker::ProtocolType::Halfblocks
+            )
+        });
+        crate::rich::set_mermaid_images_enabled(has_graphics);
         self.images.picker = Some(picker);
+    }
+
+    /// Refresh Kitty `Picker` cell pixel metrics after terminal resize or font
+    /// size changes (e.g. `Cmd+` / `Cmd-` in Rex) so inline images keep exact
+    /// aspect ratio.
+    pub(super) fn refresh_image_picker_font_size(&mut self) {
+        if let Some((fw, fh)) = crate::rich::terminal_font_size_for_picker() {
+            self.refresh_image_picker_font_size_with((fw, fh));
+        }
+    }
+
+    pub(super) fn refresh_image_picker_font_size_with(&mut self, next_font: (u16, u16)) {
+        let Some(Some(existing)) = self.images.picker.as_ref() else {
+            return;
+        };
+        if existing.protocol_type() != ratatui_image::picker::ProtocolType::Kitty {
+            return;
+        }
+        let cur = existing.font_size();
+        if (cur.width, cur.height) == next_font {
+            return;
+        }
+        #[allow(deprecated)]
+        let mut updated = Picker::from_fontsize(next_font.into());
+        updated.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+        self.images.picker = Some(Some(updated));
     }
 
     #[cfg(test)]
@@ -127,6 +179,19 @@ impl App {
 
     pub fn request_image_fetch(&self, url: &str) {
         let key = url.to_string();
+        // Locally rendered Mermaid diagrams resolve synchronously from memory with zero network I/O.
+        if let Some(mermaid_img) = crate::rich::mermaid::resolve_mermaid_url(url) {
+            let protected = self.images.protected.borrow();
+            let mut cache = self.images.cache.borrow_mut();
+            if !matches!(cache.peek(&key), Some(ImageState::Loaded(_))) {
+                cache.insert_protecting(
+                    key,
+                    ImageState::Loaded(Box::new(LoadedImage::new(mermaid_img))),
+                    &protected,
+                );
+            }
+            return;
+        }
         // `None` = not queried yet (still allow queueing; picker init happens in `run`).
         // `Some(None)` = queried and unsupported, so record the failure once and
         // let the renderer show the alt text instead of re-asking every draw.
@@ -1301,5 +1366,25 @@ mod tests {
         let second = app.drain_image_fetch_queue(6);
         assert_eq!(second.len(), 4);
         assert!(app.drain_image_fetch_queue(6).is_empty());
+    }
+
+    #[test]
+    fn refresh_image_picker_font_size_updates_kitty_picker_on_font_change() {
+        let mut app = test_app();
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize((8, 16).into());
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+        app.set_image_picker(picker);
+
+        app.refresh_image_picker_font_size_with((10, 20));
+        let updated = app.image_picker_ref().expect("kitty picker");
+        assert_eq!(
+            updated.protocol_type(),
+            ratatui_image::picker::ProtocolType::Kitty
+        );
+        assert_eq!(
+            (updated.font_size().width, updated.font_size().height),
+            (10, 20)
+        );
     }
 }

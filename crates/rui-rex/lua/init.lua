@@ -47,6 +47,13 @@ local function current_pane_cwd(ctx)
   return nil
 end
 
+local function path_basename(path)
+  if type(path) ~= "string" or path == "" then return nil end
+  local trimmed = path:gsub("/+$", "")
+  if trimmed == "" then return nil end
+  return trimmed:match("([^/]+)$")
+end
+
 function M.open(ctx, args)
   args = args or {}
   local dir = args.dir
@@ -59,12 +66,15 @@ function M.open(ctx, args)
   if type(args.mode) == "string" and args.mode ~= "" then block_opts.mode = args.mode end
   if type(args.pr) == "number" then block_opts.pr = args.pr end
 
-  local label = "rui"
+  local repo_name = path_basename(dir)
+  local prefix = "rui"
   if args.mode == "prs" then
-    label = "rui:prs"
+    prefix = "rui:prs"
   elseif args.mode == "local" then
-    label = "rui:local"
+    prefix = "rui:local"
   end
+  local label = repo_name and (prefix .. " · " .. repo_name) or prefix
+  local window_label = repo_name and ("Rui · " .. repo_name) or "Rui"
 
   local layout = {
     block = {
@@ -79,7 +89,7 @@ function M.open(ctx, args)
   if in_tab then
     local req = {
       layout = layout,
-      window_label = "Rui",
+      window_label = window_label,
     }
     if ctx and ctx.session_id then req.session_id = ctx.session_id end
     result, err = rex.session.new_window(req)

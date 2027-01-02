@@ -18,6 +18,15 @@ use rui_core::local::detect_local_repo_at;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy)]
+struct TerminalGeometry {
+    cols: u32,
+    rows: u32,
+    cell_w: u32,
+    cell_h: u32,
+}
+
 const CREATOR_NAME: &str = "com.sixeight.rui";
 const FLAVOR_SHORT: &str = "review";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -36,7 +45,7 @@ struct RunningSession {
     stream_id: Value,
     canceled: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
-    child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
+    child: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>,
     #[cfg(unix)]
     socket: Option<UnixStream>,
 }
@@ -49,7 +58,9 @@ impl RunningSession {
         if let Some(sock) = &self.socket {
             let _ = sock.shutdown(std::net::Shutdown::Both);
         }
-        if let Ok(mut child) = self.child.lock() {
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(child) = guard.as_mut()
+        {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -295,7 +306,8 @@ impl PluginHost {
             .ok_or_else(|| anyhow!("missing token in terminal.open"))?;
         let token = decode_token(token_str)?;
         let stream_id = msg.get("stream_id").cloned().unwrap_or_else(|| json!(1));
-        let size = parse_terminal_size(msg.get("size"));
+        let geometry = parse_terminal_geometry(msg.get("size"));
+        let size = geometry_to_pty_size(geometry);
         let extra_env = parse_env_list(msg.get("env"));
 
         let record = self
@@ -319,91 +331,46 @@ impl PluginHost {
             .context("Failed to send Rex data handshake")?;
         socket.flush()?;
 
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(size)
-            .context("Failed to open PTY for Rui block")?;
-
-        let cmd = build_rui_command(&self.binary_path, &record.config, block_id, &extra_env);
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .context("Failed to spawn rui inside Rex block PTY")?;
-        drop(pair.slave);
-
-        let child: Arc<Mutex<Box<dyn Child + Send + Sync>>> = Arc::new(Mutex::new(child));
-        let master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pair.master));
-        let pty_reader = master
-            .lock()
-            .map_err(|_| anyhow!("PTY master lock poisoned"))?
-            .try_clone_reader()
-            .context("Failed to clone PTY reader")?;
-        let pty_writer = master
-            .lock()
-            .map_err(|_| anyhow!("PTY master lock poisoned"))?
-            .take_writer()
-            .context("Failed to take PTY writer")?;
-
-        let socket_for_input = socket.try_clone()?;
         let socket_for_cancel = socket.try_clone()?;
         let canceled = Arc::new(AtomicBool::new(false));
         let running = Arc::new(AtomicBool::new(true));
+        let child_slot: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>> =
+            Arc::new(Mutex::new(None));
 
         let session = Arc::new(RunningSession {
             stream_id: stream_id.clone(),
             canceled: Arc::clone(&canceled),
             running: Arc::clone(&running),
-            child: Arc::clone(&child),
+            child: Arc::clone(&child_slot),
             socket: Some(socket_for_cancel),
         });
         record.session = Some(session);
 
-        // Thread 1: Rex data socket frames -> PTY stdin & PTY resize
-        let canceled_in = Arc::clone(&canceled);
-        let master_in = Arc::clone(&master);
-        thread::spawn(move || {
-            pump_rex_frames_to_pty(socket_for_input, pty_writer, master_in, canceled_in);
-        });
-
-        // Thread 2: PTY stdout -> Rex data socket, then close block cleanly or emit data.closed
+        let config = record.config.clone();
+        let binary_path = self.binary_path.clone();
         let writer_out = Arc::clone(&self.writer);
         let block_id_out = block_id.to_string();
-        let canceled_out = Arc::clone(&canceled);
-        let running_out = Arc::clone(&running);
-        let child_out = Arc::clone(&child);
         let rex_env_out: Vec<(String, String)> = extra_env
             .iter()
             .filter(|(k, _)| matches!(k.as_str(), "REX_SERVER" | "REX_BIN_DIR" | "PATH"))
             .cloned()
             .collect();
-        thread::spawn(move || {
-            let total_bytes = pump_pty_to_rex_socket(pty_reader, &mut socket, &canceled_out);
-            let exit_ok = child_out
-                .lock()
-                .ok()
-                .and_then(|mut c| c.wait().ok())
-                .is_some_and(|status| status.success());
-            running_out.store(false, Ordering::SeqCst);
-            let was_canceled = canceled_out.load(Ordering::SeqCst);
 
-            // When Rui exits cleanly (e.g. user pressed `q`), ask Rex to close
-            // the block cleanly so the split/pane disappears without leaving an
-            // empty exited terminal behind.
-            if !was_canceled && exit_ok && request_rex_block_close(&block_id_out, &rex_env_out) {
-                let _ = socket.shutdown(std::net::Shutdown::Both);
-                return;
-            }
-
-            let closed_msg = build_data_closed_message(
-                &block_id_out,
-                &stream_id,
-                total_bytes,
-                was_canceled,
-                exit_ok,
-            );
-            let _ = send_json_line(&writer_out, &closed_msg);
-            let _ = socket.shutdown(std::net::Shutdown::Both);
-        });
+        spawn_pty_bridge_thread(
+            socket,
+            size,
+            binary_path,
+            config,
+            block_id_out,
+            stream_id,
+            extra_env,
+            rex_env_out,
+            writer_out,
+            canceled,
+            running,
+            child_slot,
+            0,
+        )?;
 
         Ok(())
     }
@@ -521,27 +488,125 @@ fn decode_token(raw: &str) -> Result<[u8; 16]> {
     Ok(arr)
 }
 
-fn parse_terminal_size(size: Option<&Value>) -> PtySize {
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn spawn_pty_bridge_thread(
+    mut socket: UnixStream,
+    size: PtySize,
+    binary_path: PathBuf,
+    config: BlockConfig,
+    block_id: String,
+    stream_id: Value,
+    extra_env: Vec<(String, String)>,
+    rex_env: Vec<(String, String)>,
+    writer: Arc<Mutex<File>>,
+    canceled: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+    child_slot: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>,
+    prior_bytes: u64,
+) -> Result<()> {
+    let pty_system = native_pty_system();
+    let pair = pty_system
+        .openpty(size)
+        .context("Failed to open PTY for Rui block")?;
+
+    let cmd = build_rui_command(&binary_path, &config, &block_id, &extra_env);
+    let child = pair
+        .slave
+        .spawn_command(cmd)
+        .context("Failed to spawn rui inside Rex block PTY")?;
+    drop(pair.slave);
+
+    if let Ok(mut guard) = child_slot.lock() {
+        *guard = Some(child);
+    }
+
+    let master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pair.master));
+    let pty_reader = master
+        .lock()
+        .map_err(|_| anyhow!("PTY master lock poisoned"))?
+        .try_clone_reader()
+        .context("Failed to clone PTY reader")?;
+    let pty_writer = master
+        .lock()
+        .map_err(|_| anyhow!("PTY master lock poisoned"))?
+        .take_writer()
+        .context("Failed to take PTY writer")?;
+
+    let socket_for_input = socket.try_clone()?;
+
+    // Thread 1: Rex data socket frames -> PTY stdin & PTY resize
+    let canceled_in = Arc::clone(&canceled);
+    let master_in = Arc::clone(&master);
+    thread::spawn(move || {
+        pump_rex_frames_to_pty(socket_for_input, pty_writer, master_in, canceled_in);
+    });
+
+    // Thread 2: PTY stdout -> Rex data socket, then close block cleanly or emit data.closed
+    thread::spawn(move || {
+        let total_bytes = prior_bytes + pump_pty_to_rex_socket(pty_reader, &mut socket, &canceled);
+        let exit_ok = child_slot
+            .lock()
+            .ok()
+            .and_then(|mut g| g.as_mut().and_then(|c| c.wait().ok()))
+            .is_some_and(|status| status.success());
+        running.store(false, Ordering::SeqCst);
+        let was_canceled = canceled.load(Ordering::SeqCst);
+
+        if !was_canceled && exit_ok && request_rex_block_close(&block_id, &rex_env) {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+            return;
+        }
+
+        let closed_msg =
+            build_data_closed_message(&block_id, &stream_id, total_bytes, was_canceled, exit_ok);
+        let _ = send_json_line(&writer, &closed_msg);
+        let _ = socket.shutdown(std::net::Shutdown::Both);
+    });
+
+    Ok(())
+}
+
+#[cfg(unix)]
+fn parse_terminal_geometry(size: Option<&Value>) -> TerminalGeometry {
     let cols = size
         .and_then(|s| s.get("columns"))
         .and_then(Value::as_u64)
         .unwrap_or(80)
-        .clamp(10, u16::MAX as u64) as u16;
+        .clamp(10, u16::MAX as u64) as u32;
     let rows = size
         .and_then(|s| s.get("rows"))
         .and_then(Value::as_u64)
         .unwrap_or(24)
-        .clamp(4, u16::MAX as u64) as u16;
+        .clamp(4, u16::MAX as u64) as u32;
     let cell_w = size
         .and_then(|s| s.get("cell_width"))
         .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .min(u16::MAX as u64) as u32;
     let cell_h = size
         .and_then(|s| s.get("cell_height"))
         .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let pixel_width = (cols as u64).saturating_mul(cell_w).min(u16::MAX as u64) as u16;
-    let pixel_height = (rows as u64).saturating_mul(cell_h).min(u16::MAX as u64) as u16;
+        .unwrap_or(0)
+        .min(u16::MAX as u64) as u32;
+    TerminalGeometry {
+        cols,
+        rows,
+        cell_w,
+        cell_h,
+    }
+}
+
+#[cfg(unix)]
+fn geometry_to_pty_size(g: TerminalGeometry) -> PtySize {
+    let cols = g.cols.clamp(10, u16::MAX as u32) as u16;
+    let rows = g.rows.clamp(4, u16::MAX as u32) as u16;
+    let pixel_width = (cols as u64)
+        .saturating_mul(g.cell_w as u64)
+        .min(u16::MAX as u64) as u16;
+    let pixel_height = (rows as u64)
+        .saturating_mul(g.cell_h as u64)
+        .min(u16::MAX as u64) as u16;
     PtySize {
         rows,
         cols,
@@ -571,25 +636,26 @@ fn parse_env_list(env: Option<&Value>) -> Vec<(String, String)> {
 }
 
 fn resolve_rui_args(config: &BlockConfig, cwd: Option<&Path>) -> Vec<String> {
+    let mut args = Vec::new();
     if let Some(pr) = config.pr {
-        return vec![pr.to_string()];
+        args.push(pr.to_string());
+        return args;
     }
     match config.mode.as_deref() {
-        Some("local") => vec!["--local".to_string()],
-        Some("prs") | Some("github") => Vec::new(),
+        Some("local") => args.push("--local".to_string()),
+        Some("prs") | Some("github") => {}
         _ => {
             // Default to GitHub PR list when the directory has a GitHub remote,
             // otherwise fall back to --local so non-GitHub git repos still work.
             let has_github = cwd
                 .and_then(|d| detect_local_repo_at(d).ok().flatten())
                 .is_some();
-            if has_github {
-                Vec::new()
-            } else {
-                vec!["--local".to_string()]
+            if !has_github {
+                args.push("--local".to_string());
             }
         }
     }
+    args
 }
 
 fn build_rui_command(

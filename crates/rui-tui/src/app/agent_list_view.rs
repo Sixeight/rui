@@ -1424,7 +1424,7 @@ mod tests {
             .position(|row| row.contains("No agents."))
             .expect("empty heading should be rendered");
         assert!(
-            heading_row >= 10 && heading_row <= 20,
+            (10..=20).contains(&heading_row),
             "heading should be vertically centered, got row {heading_row}:\n{}",
             rows.join("\n")
         );

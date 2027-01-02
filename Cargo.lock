@@ -3467,6 +3467,7 @@ version = "0.0.2"
 dependencies = [
  "anyhow",
  "rui-core",
+ "rui-rex",
  "rui-tree-sitter",
  "rui-tui",
  "serde",
@@ -3501,6 +3502,23 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "zip",
+]
+
+[[package]]
+name = "rui-rex"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "portable-pty",
+ "pulldown-cmark",
+ "rui-core",
+ "rui-tree-sitter",
+ "serde",
+ "serde_json",
+ "syntect",
+ "tempfile",
+ "unicode-width",
 ]
 
 [[package]]

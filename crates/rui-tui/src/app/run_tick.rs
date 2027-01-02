@@ -1352,8 +1352,10 @@ impl App {
 
         self.release_queued_github_mutation();
 
-        let splash_animation_visible =
-            self.loading || (matches!(self.screen, Screen::List) && self.pull_requests.is_empty());
+        let splash_animation_visible = self.loading
+            || (matches!(self.screen, Screen::List)
+                && self.pull_requests.is_empty()
+                && !self.agent_list.open);
         let spinner_animation_visible = self.bg_refreshing
             || self.diff_loading
             || self.active_operation.is_some()
@@ -1369,6 +1371,8 @@ impl App {
             previous_tick / 3 != self.tick_count / 3 || previous_tick / 4 != self.tick_count / 4;
         let has_animation = self.background_agent_animation_visible()
             || (splash_animation_visible && splash_frame_changed)
+            || (self.agent_list_mascot_visible()
+                && crate::ui::mascot_frame_changed(previous_tick, self.tick_count))
             || (spinner_animation_visible && spinner_frame_changed);
         needs_redraw |= self.drain_code_owner_task(bg_tasks).await;
         needs_redraw |= self.drain_image_tasks(bg_tasks).await;
@@ -3808,6 +3812,26 @@ mod tests {
         assert!(!app.handle_tick_event(&mut bg_tasks).await);
         // 14 -> 15: 15/3 == 5 (spinner frame changes!)
         assert!(app.handle_tick_event(&mut bg_tasks).await);
+    }
+
+    #[tokio::test]
+    async fn empty_agent_list_redraws_only_when_mascot_pose_changes() {
+        let mut app = two_pr_app();
+        app.loading = false;
+        app.agent_list.open = true;
+        app.tick_count = 0; // (0/3)%12 == 0 -> idle
+        let mut bg_tasks = BgTasks::default();
+
+        // 0 -> 3: (3/3)%12 == 1 -> still idle, no redraw needed
+        assert!(!app.handle_tick_event_elapsed(&mut bg_tasks, 3).await);
+        // 3 -> 17: (17/3)%12 == 5 -> still idle, no redraw needed
+        assert!(!app.handle_tick_event_elapsed(&mut bg_tasks, 14).await);
+        // 17 -> 18: (18/3)%12 == 6 -> blink pose starts, redraw needed!
+        assert!(app.handle_tick_event_elapsed(&mut bg_tasks, 1).await);
+        // 18 -> 20: (20/3)%12 == 6 -> still blinking, no redraw needed
+        assert!(!app.handle_tick_event_elapsed(&mut bg_tasks, 2).await);
+        // 20 -> 21: (21/3)%12 == 7 -> back to idle, redraw needed!
+        assert!(app.handle_tick_event_elapsed(&mut bg_tasks, 1).await);
     }
 
     #[tokio::test]

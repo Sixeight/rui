@@ -159,6 +159,10 @@ fn box_drawing_svg(sym: &str) -> Option<&'static str> {
         "▄" => r#"<rect x="0" y="100" width="100" height="100" fill="currentColor"/>"#,
         "▔" => r#"<rect x="0" y="0" width="100" height="25" fill="currentColor"/>"#,
         "▁" => r#"<rect x="0" y="175" width="100" height="25" fill="currentColor"/>"#,
+        "\u{e0b8}" => r#"<polygon points="0,0 100,200 0,200" fill="currentColor"/>"#,
+        "\u{e0ba}" => r#"<polygon points="100,0 100,200 0,200" fill="currentColor"/>"#,
+        "\u{e0bc}" => r#"<polygon points="0,0 100,0 0,200" fill="currentColor"/>"#,
+        "\u{e0be}" => r#"<polygon points="0,0 100,0 100,200" fill="currentColor"/>"#,
         _ => return None,
     };
     Some(inner)
@@ -839,4 +843,125 @@ fn generate_readme_screenshots() {
         &out_dir.join("which-key.png"),
     );
     println!("Generated screenshots in {}", out_dir.display());
+}
+
+#[test]
+#[ignore = "Generates side-by-side connector and smart lockfile preview screenshots into RUI_PREVIEW_OUT_DIR"]
+fn generate_connector_preview_screenshots() {
+    let out_dir = PathBuf::from(
+        std::env::var("RUI_PREVIEW_OUT_DIR").expect("RUI_PREVIEW_OUT_DIR must be set"),
+    );
+
+    // 1. Side-by-side diff showcasing modified wedges, pure add/remove, and same-file moved-with-edits.
+    let moved_patch = "\
+@@ -1,26 +1,28 @@
+ pub struct Surface {
+     pub cols: usize,
+     pub rows: usize,
++    pub hidpi_scale: f32,
+ }
+
+-pub fn render_card(title: &str, width: usize) -> String {
+-    let tag = \"card\";
+-    let accent = theme_accent();
+-    let padding = 16;
+-    let border = 2;
+-    let inner = width.saturating_sub(padding + border);
+-    format!(\"[{tag}:{accent}] {title} ({inner})\")
+-}
+-
+ pub fn compute_metrics(rows: usize, top: usize) -> usize {
+     let clamped = top.clamp(1, rows.max(1));
+-    clamped.saturating_sub(1)
++    let visible = clamped.min(rows);
++    let ratio = (visible * 100) / rows.max(1);
++    ratio
+ }
+
++pub fn render_card(title: &str, width: usize) -> String {
++    let tag = \"card\";
++    let accent = theme_accent();
++    let padding = 24;
++    let border = 2;
++    let inner = width.saturating_sub(padding + border);
++    format!(\"[{tag}:{accent}] {title} ({inner})\")
++}
++
+ pub fn clear_surface(surface: &mut Surface) {
+     surface.cols = 0;
+     surface.rows = 0;
+ }";
+
+    let lockfile_patch = "\
+@@ -1,20 +1,25 @@
+ [[package]]
+ name = \"crossterm\"
+-version = \"0.27.0\"
++version = \"0.28.1\"
+ [[package]]
+ name = \"ratatui\"
+-version = \"0.29.0\"
++version = \"0.30.2\"
+ [[package]]
+ name = \"serde\"
+-version = \"1.0.197\"
++version = \"1.0.217\"
++[[package]]
++name = \"zstd\"
++version = \"0.13.2\"
+-[[package]]
+-name = \"old-hash\"
+-version = \"0.4.1\"";
+
+    let files = vec![
+        DiffFile::from_patch("src/renderer.rs", moved_patch, "modified"),
+        DiffFile::from_patch("Cargo.lock", lockfile_patch, "modified"),
+    ];
+
+    let make_app = |file_index: usize, cursor: usize| {
+        let mut app = App::new_test(demo_repo());
+        app.loading = false;
+        app.diff_loading = false;
+        app.pull_requests = demo_prs();
+        app.screen = Screen::Review(1);
+        app.pr_panel_view = PrPanelView::None;
+        app.diff_focus = DiffFocus::DiffContent;
+        app.diff_view_mode = DiffViewMode::SideBySide;
+        app.hide_viewed = false;
+        app.density_mode = crate::types::DensityMode::Normal;
+        app.adaptive_context = false;
+        app.set_diff_files_for_test(files.clone());
+        app.moved_code = crate::moved::detect_moved_code(&app.diff_files, 3);
+        app.diff_file_index = file_index;
+        app.diff_cursor = cursor;
+        app
+    };
+
+    capture_app(
+        make_app(0, 17),
+        152,
+        36,
+        "rui — Side-by-Side (Powerline wedges & moved-with-edits)",
+        &out_dir.join("sbs-moved-nerd.png"),
+    );
+    capture_app(
+        make_app(1, 3),
+        140,
+        24,
+        "rui — Smart Lockfile Delta View (Cargo.lock · vx raw)",
+        &out_dir.join("sbs-lockfile.png"),
+    );
+    // Also capture Unicode fallback mode (non-Nerd font).
+    crate::ui::theme::with_mode(ThemeMode::Dark, || {
+        crate::ui::icons::with_mode(IconMode::Unicode, || {
+            let app = make_app(0, 17);
+            let mut terminal = Terminal::new(TestBackend::new(152, 36)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let html = buffer_to_html(
+                terminal.backend().buffer(),
+                "rui — Side-by-Side (Unicode fallback)",
+            );
+            render_html_to_png(&html, &out_dir.join("sbs-moved-unicode.png"));
+        });
+    });
 }

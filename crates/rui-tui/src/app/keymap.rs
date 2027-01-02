@@ -995,6 +995,20 @@ const HELP_REVIEW_FILE_LIST: &[HelpEntry] = &[
     .with_command(&[pk('v'), pk('w')]),
     entry(
         HelpCategory::Display,
+        "vr",
+        "Toggle side-by-side connector ribbons",
+        "ribbons cells wedges classic divider gutter",
+    )
+    .with_command(&[pk('v'), pk('r')]),
+    entry(
+        HelpCategory::Display,
+        "vx",
+        "Toggle smart / raw lockfile diff",
+        "lockfile cargo package-lock go.sum dependency delta",
+    )
+    .with_command(&[pk('v'), pk('x')]),
+    entry(
+        HelpCategory::Display,
         "s",
         "Toggle file list sidebar",
         "hide show pane tree",
@@ -1553,6 +1567,20 @@ const HELP_REVIEW_DIFF: &[HelpEntry] = &[
         "soft wrap long lines horizontal",
     )
     .with_command(&[pk('v'), pk('w')]),
+    entry(
+        HelpCategory::Display,
+        "vr",
+        "Toggle side-by-side connector ribbons",
+        "ribbons cells wedges classic divider gutter",
+    )
+    .with_command(&[pk('v'), pk('r')]),
+    entry(
+        HelpCategory::Display,
+        "vx",
+        "Toggle smart / raw lockfile diff",
+        "lockfile cargo package-lock go.sum dependency delta",
+    )
+    .with_command(&[pk('v'), pk('x')]),
     entry(
         HelpCategory::Display,
         "s",
@@ -2234,7 +2262,7 @@ const REVIEW_AGENT: [KeyHint; 8] = [
     },
 ];
 
-const REVIEW_VIEW: [KeyHint; 6] = [
+const REVIEW_VIEW: [KeyHint; 8] = [
     KeyHint {
         keys: "i",
         desc: "overview",
@@ -2258,6 +2286,14 @@ const REVIEW_VIEW: [KeyHint; 6] = [
     KeyHint {
         keys: "w",
         desc: "wrap lines",
+    },
+    KeyHint {
+        keys: "r",
+        desc: "side ribbons",
+    },
+    KeyHint {
+        keys: "x",
+        desc: "lockfile raw/smart",
     },
 ];
 
@@ -3140,7 +3176,7 @@ mod tests {
             let keys: Vec<_> = views.iter().map(|hint| hint.keys).collect();
             assert_eq!(
                 keys,
-                ["i", "c", "t", "l", "m", "w"],
+                ["i", "c", "t", "l", "m", "w", "r", "x"],
                 "unexpected view hints for {context:?}"
             );
             assert!(

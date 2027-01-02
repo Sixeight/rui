@@ -249,6 +249,7 @@ impl App {
             hide_resolved,
             show_comments,
             ignore_whitespace,
+            lockfile_raw_mode: self.lockfile_raw_mode,
             wrap_width,
             code_wrap_width,
         };
@@ -273,6 +274,7 @@ impl App {
             hide_resolved,
             show_comments,
             ignore_whitespace,
+            lockfile_raw_mode: self.lockfile_raw_mode,
             wrap_width,
             code_wrap_width,
         };
@@ -528,6 +530,8 @@ impl App {
             annotation: self.annotation_key(self.diff_file_index),
             panel_width,
             wrap_lines: self.diff_wrap_lines,
+            ribbon_mode: self.side_ribbon_mode,
+            lockfile_raw_mode: self.lockfile_raw_mode,
         };
         self.cached_sbs_total.borrow_mut().get(&key).copied()
     }
@@ -542,6 +546,8 @@ impl App {
             annotation: self.annotation_key(self.diff_file_index),
             panel_width,
             wrap_lines: self.diff_wrap_lines,
+            ribbon_mode: self.side_ribbon_mode,
+            lockfile_raw_mode: self.lockfile_raw_mode,
         };
         self.cached_sbs_total.borrow_mut().insert(key, total);
     }

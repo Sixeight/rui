@@ -201,6 +201,7 @@ pub(crate) fn draw_unified(frame: &mut Frame, app: &App, area: ratatui::layout::
         hide_resolved_comments: app.hide_resolved_comments(),
         ci_annotation_map: app.ci_annotation_map(),
         lock_summary_lines,
+        lockfile_raw_mode: app.lockfile_raw_mode(),
         dual_ln,
         ln_w,
         ln_col_width,

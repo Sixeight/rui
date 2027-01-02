@@ -546,6 +546,14 @@ impl App {
                 };
                 self.set_flash_message(msg.to_string());
             }
+            KeyCode::Char('r') => {
+                crate::telemetry::record_action("cycle_side_ribbon_mode");
+                self.cycle_side_ribbon_mode();
+            }
+            KeyCode::Char('x') => {
+                crate::telemetry::record_action("toggle_lockfile_raw_mode");
+                self.toggle_lockfile_raw_mode();
+            }
             _ => return false,
         }
 
@@ -1586,5 +1594,43 @@ mod tests {
         );
         assert!(!app.diff_wrap_lines());
         assert_eq!(app.flash_message(), Some("Line wrap disabled"));
+    }
+
+    #[test]
+    fn vr_cycles_side_ribbon_mode_and_vx_toggles_lockfile_raw_mode() {
+        use crate::ui::review_view::SideRibbonMode;
+
+        let mut app = App::new_test(crate::local::LocalRepo {
+            root: std::path::PathBuf::from("/tmp"),
+            owner: "o".into(),
+            repo: "r".into(),
+        });
+        app.screen = Screen::Review(0);
+        assert_eq!(app.side_ribbon_mode(), SideRibbonMode::Cells);
+        assert!(!app.lockfile_raw_mode());
+
+        app.pending_prefix = Some(PendingPrefix::View);
+        assert!(
+            app.handle_review_pending_v_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE))
+        );
+        assert_eq!(app.side_ribbon_mode(), SideRibbonMode::Classic);
+
+        app.pending_prefix = Some(PendingPrefix::View);
+        assert!(
+            app.handle_review_pending_v_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE))
+        );
+        assert_eq!(app.side_ribbon_mode(), SideRibbonMode::Cells);
+
+        app.pending_prefix = Some(PendingPrefix::View);
+        assert!(
+            app.handle_review_pending_v_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        );
+        assert!(app.lockfile_raw_mode());
+
+        app.pending_prefix = Some(PendingPrefix::View);
+        assert!(
+            app.handle_review_pending_v_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        );
+        assert!(!app.lockfile_raw_mode());
     }
 }

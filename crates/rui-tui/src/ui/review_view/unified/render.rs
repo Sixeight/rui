@@ -35,6 +35,7 @@ pub(super) struct UnifiedView<'a> {
     pub(super) hide_resolved_comments: bool,
     pub(super) ci_annotation_map: &'a CiAnnotationMap,
     pub(super) lock_summary_lines: usize,
+    pub(super) lockfile_raw_mode: bool,
     pub(super) dual_ln: bool,
     pub(super) ln_w: usize,
     pub(super) ln_col_width: u16,
@@ -86,6 +87,7 @@ pub(super) fn render_unified(
         hide_resolved_comments,
         ci_annotation_map,
         lock_summary_lines: _,
+        lockfile_raw_mode,
         dual_ln,
         ln_w,
         ln_col_width,
@@ -214,6 +216,11 @@ pub(super) fn render_unified(
                     } else {
                         ln_empty_item.clone()
                     });
+                    let mode_hint = if lockfile_raw_mode {
+                        " · vx smart"
+                    } else {
+                        " · vx raw"
+                    };
                     let header = Line::from(vec![
                         Span::styled(
                             " Lock file summary ",
@@ -223,7 +230,7 @@ pub(super) fn render_unified(
                         ),
                         Span::styled(
                             format!(
-                                "({} updated, {} added, {} removed)",
+                                "({} updated, {} added, {} removed){mode_hint}",
                                 summary.updates.len(),
                                 summary.added.len(),
                                 summary.removed.len(),

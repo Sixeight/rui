@@ -22,6 +22,9 @@ pub(super) struct SideRowsView<'a> {
     line_length_indicator: Option<usize>,
     selection_anchor: Option<usize>,
     moved_code: &'a MovedCodeMap,
+    ribbons: &'a connector::RibbonIndex,
+    ribbon_mode: SideRibbonMode,
+    smart_lockfile: bool,
 }
 
 pub(super) fn render_side_rows(
@@ -51,12 +54,21 @@ pub(super) fn render_side_rows(
         line_length_indicator,
         selection_anchor,
         moved_code,
+        ribbons,
+        ribbon_mode,
+        smart_lockfile,
     } = view;
     let visible_end = scroll + content_area.height as usize;
     let visible_rows = &all_rows[scroll.min(all_rows.len())..visible_end.min(all_rows.len())];
 
-    // Use cached max line number from DiffFile
-    let max_ln = file.max_line();
+    // Use cached max line number from DiffFile (or compact delta index for smart lockfile view)
+    let max_ln = if smart_lockfile {
+        file.lock_file_summary.as_ref().map_or(0, |summary| {
+            (summary.updates.len() + summary.added.len().max(summary.removed.len())) as u64
+        })
+    } else {
+        file.max_line()
+    };
     let ln_width = if max_ln == 0 {
         0
     } else {
@@ -88,8 +100,11 @@ pub(super) fn render_side_rows(
     let mut right_ln_items: Vec<ListItem> = Vec::new();
     let mut right_items: Vec<ListItem> = Vec::new();
     let ln_style = Style::default().fg(fg_line_number());
-    let half_w_for_clip = content_area.width.saturating_sub(1) / 2;
-    let right_half_w_for_clip = content_area.width.saturating_sub(1 + half_w_for_clip);
+    let connector_w = connector::connector_gutter_width(content_area.width, ribbon_mode);
+    let half_w_for_clip = content_area.width.saturating_sub(connector_w) / 2;
+    let right_half_w_for_clip = content_area
+        .width
+        .saturating_sub(connector_w + half_w_for_clip);
     let side_prefix_w = if ln_width > 0 { 2 + ln_width } else { 1 };
     let left_code_w = (half_w_for_clip as usize).saturating_sub(side_prefix_w);
     let right_code_w = (right_half_w_for_clip as usize).saturating_sub(side_prefix_w);
@@ -571,25 +586,26 @@ pub(super) fn render_side_rows(
         right_items.push(right_item);
     }
 
-    let half_w = content_area.width.saturating_sub(1) / 2;
+    let half_w = content_area.width.saturating_sub(connector_w) / 2;
     let cols = Layout::horizontal([
         Constraint::Length(half_w),
-        Constraint::Length(1),
+        Constraint::Length(connector_w),
         Constraint::Min(0),
     ])
     .split(content_area);
 
-    // Render vertical separator between panels
+    // Sticky hunk header: overlay the function name at the top when the header scrolled off
+    let top_row_is_hunk_header = visible_rows
+        .first()
+        .is_some_and(|r| matches!(&r.left, SideCell::HunkHeader(_, _, _, _)));
+    let cursor_on_top_row = focused && cursor == scroll;
+    let sticky_display_name = (!top_row_is_hunk_header && !cursor_on_top_row)
+        .then(|| sticky_hunk_header_indexed(all_rows, hunk_header_rows, scroll))
+        .flatten();
+
+    // Render middle connector gutter (lightweight cell connectors or classic divider)
     let sep_area = cols[1];
-    let sep_items: Vec<ListItem> = (0..sep_area.height)
-        .map(|_| {
-            ListItem::new(Line::from(Span::styled(
-                "│",
-                Style::default().fg(fg_panel_separator()),
-            )))
-        })
-        .collect();
-    frame.render_widget(List::new(sep_items), sep_area);
+    connector::render_connector_gutter(sep_area, frame.buffer_mut(), ribbons, scroll, ribbon_mode);
 
     // Pad gutter and gap items to match
     while left_gutter_items.len() < left_items.len() {
@@ -638,15 +654,7 @@ pub(super) fn render_side_rows(
         frame.render_widget(List::new(right_items), right_sub[1]);
     }
 
-    // Sticky hunk header: overlay the function name at the top when the header scrolled off
-    let top_row_is_hunk_header = visible_rows
-        .first()
-        .is_some_and(|r| matches!(&r.left, SideCell::HunkHeader(_, _, _, _)));
-    let cursor_on_top_row = focused && cursor == scroll;
-    if !top_row_is_hunk_header
-        && !cursor_on_top_row
-        && let Some(display_name) = sticky_hunk_header_indexed(all_rows, hunk_header_rows, scroll)
-    {
+    if let Some(display_name) = sticky_display_name {
         let sticky_bg = crate::ui::theme::surface_sticky();
         let sticky_line = Line::from(vec![
             Span::styled(
@@ -876,16 +884,37 @@ pub(in super::super) fn draw_side_by_side(
     .render(frame, area)
     .content;
 
-    let comment_wrap_width = side_code_column_width(area.width, file.max_line());
-    let code_wrap_width = side_code_wrap_width(area.width, file.max_line(), app.diff_wrap_lines());
-    let cached_layout =
-        cached_side_layout(&annotated, &hunk_breadcrumbs, area.width, code_wrap_width);
+    let ribbon_mode = app.side_ribbon_mode();
+    let lockfile_raw_mode = app.lockfile_raw_mode();
+    let smart_lockfile = file.lock_file_summary.is_some() && !lockfile_raw_mode;
+    let comment_wrap_width = side_code_column_width(area.width, file.max_line(), ribbon_mode);
+    let code_wrap_width = side_code_wrap_width(
+        area.width,
+        file.max_line(),
+        app.diff_wrap_lines(),
+        ribbon_mode,
+    );
+    let cached_layout = cached_side_layout(
+        &annotated,
+        &hunk_breadcrumbs,
+        area.width,
+        code_wrap_width,
+        ribbon_mode,
+        lockfile_raw_mode,
+    );
     let pre_sbs_vis_h = content_area.height as usize;
-    let (all_rows, diff_idx_map, overview_markers, hunk_header_rows) =
-        if let Some((rows, maps, diff_idx_map, overview_markers, hunk_header_rows)) = cached_layout
+    let (all_rows, diff_idx_map, overview_markers, hunk_header_rows, ribbons) =
+        if let Some((rows, maps, diff_idx_map, overview_markers, hunk_header_rows, ribbons)) =
+            cached_layout
         {
             app.restore_diff_cursor_maps(&maps);
-            (rows, diff_idx_map, overview_markers, hunk_header_rows)
+            (
+                rows,
+                diff_idx_map,
+                overview_markers,
+                hunk_header_rows,
+                ribbons,
+            )
         } else {
             let diff_idx_map = Arc::new(build_diff_idx_map(&annotated));
             let (rows, _) = build_side_by_side_from_annotated_with_wrap(
@@ -900,16 +929,26 @@ pub(in super::super) fn draw_side_by_side(
                 code_wrap_width,
             );
             let rows = Arc::new(rows);
-            let (overview_markers, hunk_header_rows) = store_side_layout(
+            let (overview_markers, hunk_header_rows, ribbons) = store_side_layout(
                 Arc::clone(&annotated),
                 Arc::clone(&hunk_breadcrumbs),
                 area.width,
                 code_wrap_width,
+                ribbon_mode,
+                lockfile_raw_mode,
                 Arc::clone(&rows),
                 app.diff_cursor_maps(),
                 Arc::clone(&diff_idx_map),
+                app.moved_code(),
+                file_index,
             );
-            (rows, diff_idx_map, overview_markers, hunk_header_rows)
+            (
+                rows,
+                diff_idx_map,
+                overview_markers,
+                hunk_header_rows,
+                ribbons,
+            )
         };
     let total_lines = all_rows.len();
     app.set_cached_sbs_total_for_width(area.width, total_lines);
@@ -940,6 +979,9 @@ pub(in super::super) fn draw_side_by_side(
             line_length_indicator: app.line_length_indicator(),
             selection_anchor: app.comment_selection_anchor(),
             moved_code: app.moved_code(),
+            ribbons: &ribbons,
+            ribbon_mode,
+            smart_lockfile,
         },
         content_area,
     );

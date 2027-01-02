@@ -539,6 +539,8 @@ impl App {
             ci_filter_popup_pending: CiFilter::all(),
             show_whitespace: false,
             diff_wrap_lines,
+            side_ribbon_mode: crate::ui::review_view::SideRibbonMode::Cells,
+            lockfile_raw_mode: false,
             adaptive_context: true,
             adaptive_fold_expanded: HashSet::new(),
             density_mode,

@@ -361,6 +361,32 @@ fn entry_detail_and_accent(
                 },
             )
         }
+        (
+            KeymapContext::ReviewFileList | KeymapContext::ReviewDiffContent,
+            PendingPrefix::View,
+            "r",
+        ) => {
+            let mode = app.side_ribbon_mode();
+            (
+                Some(mode.label().to_string()),
+                if mode == crate::ui::review_view::SideRibbonMode::Classic {
+                    theme::text_muted()
+                } else {
+                    theme::cyan()
+                },
+            )
+        }
+        (
+            KeymapContext::ReviewFileList | KeymapContext::ReviewDiffContent,
+            PendingPrefix::View,
+            "x",
+        ) => {
+            let raw = app.lockfile_raw_mode();
+            (
+                Some(if raw { "raw" } else { "smart" }.to_string()),
+                if raw { theme::yellow() } else { theme::cyan() },
+            )
+        }
 
         // Default semantic accents by prefix
         (_, PendingPrefix::View, "c" | "t" | "l") => (None, theme::yellow()),
@@ -774,10 +800,12 @@ mod tests {
 
             let entries = which_key_entries(&app, PendingPrefix::View);
             let keys: Vec<_> = entries.iter().map(|e| e.keys).collect();
-            assert_eq!(keys, ["i", "c", "t", "l", "m", "w"]);
+            assert_eq!(keys, ["i", "c", "t", "l", "m", "w", "r", "x"]);
             assert!(entries.iter().any(|e| e.keys == "i" && e.detail.is_some()));
             assert!(entries.iter().any(|e| e.keys == "m" && e.detail.is_some()));
             assert!(entries.iter().any(|e| e.keys == "w" && e.detail.is_some()));
+            assert!(entries.iter().any(|e| e.keys == "r" && e.detail.is_some()));
+            assert!(entries.iter().any(|e| e.keys == "x" && e.detail.is_some()));
         }
     }
 

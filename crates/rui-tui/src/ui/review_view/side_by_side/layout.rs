@@ -50,6 +50,176 @@ pub(super) struct SideLayoutInput<'a> {
     pub(super) moved_code: &'a MovedCodeMap,
     pub(super) comment_wrap_width: usize,
     pub(super) code_wrap_width: Option<usize>,
+    pub(super) lockfile_raw_mode: bool,
+}
+
+fn push_smart_lockfile_rows(
+    summary: &crate::pipeline::lockfile::LockFileSummary,
+    rows: &mut Vec<SideBySideRow>,
+    row_count: &mut usize,
+    vis_start: usize,
+    vis_end: usize,
+) {
+    let mut push_row = |row: SideBySideRow| {
+        if *row_count >= vis_start && *row_count < vis_end {
+            rows.push(row);
+        }
+        *row_count += 1;
+    };
+
+    let mut stats = Vec::new();
+    if !summary.updates.is_empty() {
+        stats.push(format!("↑{}", summary.updates.len()));
+    }
+    if !summary.added.is_empty() {
+        stats.push(format!("+{}", summary.added.len()));
+    }
+    if !summary.removed.is_empty() {
+        stats.push(format!("-{}", summary.removed.len()));
+    }
+    let banner = format!(" Smart lockfile delta · {} · vx raw", stats.join(" "));
+    push_row(SideBySideRow {
+        left: SideCell::Header(banner.clone()),
+        right: SideCell::Header(banner),
+        left_line_no: None,
+        right_line_no: None,
+        left_diff_idx: None,
+        right_diff_idx: None,
+        left_importance: LineImportance::High,
+        right_importance: LineImportance::High,
+        left_reformat_significant: false,
+        right_reformat_significant: false,
+        wrap_offset: 0,
+    });
+
+    let name_width = summary
+        .updates
+        .iter()
+        .map(|u| u.name.len())
+        .chain(summary.added.iter().map(|p| p.name.len()))
+        .chain(summary.removed.iter().map(|p| p.name.len()))
+        .max()
+        .unwrap_or(12)
+        .clamp(12, 36);
+
+    let mut left_num: u64 = 1;
+    let mut right_num: u64 = 1;
+
+    if !summary.updates.is_empty() {
+        let heading = format!("— Upgraded / Changed ({}) —", summary.updates.len());
+        push_row(SideBySideRow {
+            left: SideCell::Header(heading.clone()),
+            right: SideCell::Header(heading),
+            left_line_no: None,
+            right_line_no: None,
+            left_diff_idx: None,
+            right_diff_idx: None,
+            left_importance: LineImportance::High,
+            right_importance: LineImportance::High,
+            left_reformat_significant: false,
+            right_reformat_significant: false,
+            wrap_offset: 0,
+        });
+        for upd in &summary.updates {
+            let label = upd.change_type.label();
+            let badge = if label.is_empty() {
+                String::new()
+            } else {
+                format!("  [{label}]")
+            };
+            let left_text = format!("{:<w$}  {}", upd.name, upd.from, w = name_width);
+            let right_plain = format!("{:<w$}  {}", upd.name, upd.to, w = name_width);
+            let right_text = format!("{right_plain}{badge}");
+            push_row(SideBySideRow {
+                left: SideCell::Removed(left_text.clone(), Some(right_plain)),
+                right: SideCell::Added(right_text, Some(left_text)),
+                left_line_no: Some(left_num),
+                right_line_no: Some(right_num),
+                left_diff_idx: None,
+                right_diff_idx: None,
+                left_importance: LineImportance::High,
+                right_importance: LineImportance::High,
+                left_reformat_significant: false,
+                right_reformat_significant: false,
+                wrap_offset: 0,
+            });
+            left_num += 1;
+            right_num += 1;
+        }
+    }
+
+    if !summary.added.is_empty() {
+        let heading = format!("— Added ({}) —", summary.added.len());
+        push_row(SideBySideRow {
+            left: SideCell::Header(heading.clone()),
+            right: SideCell::Header(heading),
+            left_line_no: None,
+            right_line_no: None,
+            left_diff_idx: None,
+            right_diff_idx: None,
+            left_importance: LineImportance::High,
+            right_importance: LineImportance::High,
+            left_reformat_significant: false,
+            right_reformat_significant: false,
+            wrap_offset: 0,
+        });
+        for pkg in &summary.added {
+            let right_text = format!("{:<w$}  {}  [+new]", pkg.name, pkg.version, w = name_width);
+            push_row(SideBySideRow {
+                left: SideCell::Empty,
+                right: SideCell::Added(right_text, None),
+                left_line_no: None,
+                right_line_no: Some(right_num),
+                left_diff_idx: None,
+                right_diff_idx: None,
+                left_importance: LineImportance::High,
+                right_importance: LineImportance::High,
+                left_reformat_significant: false,
+                right_reformat_significant: false,
+                wrap_offset: 0,
+            });
+            right_num += 1;
+        }
+    }
+
+    if !summary.removed.is_empty() {
+        let heading = format!("— Removed ({}) —", summary.removed.len());
+        push_row(SideBySideRow {
+            left: SideCell::Header(heading.clone()),
+            right: SideCell::Header(heading),
+            left_line_no: None,
+            right_line_no: None,
+            left_diff_idx: None,
+            right_diff_idx: None,
+            left_importance: LineImportance::High,
+            right_importance: LineImportance::High,
+            left_reformat_significant: false,
+            right_reformat_significant: false,
+            wrap_offset: 0,
+        });
+        for pkg in &summary.removed {
+            let left_text = format!(
+                "{:<w$}  {}  [-removed]",
+                pkg.name,
+                pkg.version,
+                w = name_width
+            );
+            push_row(SideBySideRow {
+                left: SideCell::Removed(left_text, None),
+                right: SideCell::Empty,
+                left_line_no: Some(left_num),
+                right_line_no: None,
+                left_diff_idx: None,
+                right_diff_idx: None,
+                left_importance: LineImportance::High,
+                right_importance: LineImportance::High,
+                left_reformat_significant: false,
+                right_reformat_significant: false,
+                wrap_offset: 0,
+            });
+            left_num += 1;
+        }
+    }
 }
 
 pub(super) fn build_side_by_side_layout(
@@ -226,6 +396,53 @@ pub(super) fn build_side_by_side_layout(
         };
 
     let file_index = input.file_index;
+    if let Some(summary) = input
+        .files
+        .get(file_index)
+        .and_then(|file| file.lock_file_summary.as_ref())
+    {
+        if !input.lockfile_raw_mode {
+            push_smart_lockfile_rows(summary, &mut rows, &mut row_count, vis_start, vis_end);
+            cursor_targets.resize(row_count, CommentTarget::None);
+            left_cursor_targets.resize(row_count, CommentTarget::None);
+            reaction_targets.resize(row_count, None);
+            moved_targets.resize(row_count, None);
+            let maps = DiffCursorMaps {
+                comments: Arc::new(cursor_targets),
+                left_comments: Arc::new(left_cursor_targets),
+                reactions: Arc::new(reaction_targets),
+                moved: Arc::new(moved_targets),
+                diff_lines: Arc::new(diff_line_cursor_map),
+                ..DiffCursorMaps::default()
+            };
+            if let Some(wrap_width) = input.code_wrap_width
+                && vis_start == 0
+                && vis_end == usize::MAX
+            {
+                return expand_side_rows_for_wrap(rows, maps, wrap_width);
+            }
+            return (rows, row_count, maps);
+        }
+
+        let raw_banner = " Raw lockfile diff · vx smart".to_string();
+        if row_count >= vis_start && row_count < vis_end {
+            rows.push(SideBySideRow {
+                left: SideCell::Header(raw_banner.clone()),
+                right: SideCell::Header(raw_banner),
+                left_line_no: None,
+                right_line_no: None,
+                left_diff_idx: None,
+                right_diff_idx: None,
+                left_importance: LineImportance::High,
+                right_importance: LineImportance::High,
+                left_reformat_significant: false,
+                right_reformat_significant: false,
+                wrap_offset: 0,
+            });
+        }
+        row_count += 1;
+    }
+
     let hunks = input
         .files
         .get(file_index)
@@ -1210,6 +1427,7 @@ pub(super) fn build_side_by_side_from_annotated_with_wrap(
         moved_code: app.moved_code(),
         comment_wrap_width,
         code_wrap_width,
+        lockfile_raw_mode: app.lockfile_raw_mode(),
     };
     let (rows, row_count, maps) = build_side_by_side_layout(
         annotated,

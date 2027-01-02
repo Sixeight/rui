@@ -85,6 +85,7 @@ pub(super) struct UnifiedLayoutCacheEntry {
     pub(super) diff_ignore_whitespace: bool,
     pub(super) truncated: bool,
     pub(super) lock_summary_lines: usize,
+    pub(super) lockfile_raw_mode: bool,
     pub(super) threads_len: usize,
     pub(super) pending_len: usize,
     pub(super) folds_fingerprint: u64,
@@ -156,6 +157,7 @@ pub(super) fn cached_unified_layout(
             && entry.diff_ignore_whitespace == view.diff_ignore_whitespace
             && entry.truncated == file.truncated
             && entry.lock_summary_lines == view.lock_summary_lines
+            && entry.lockfile_raw_mode == view.lockfile_raw_mode
             && entry.threads_len == view.threads_slice.len()
             && entry.pending_len == view.pending_slice.len()
             && entry.folds_fingerprint == folds_fingerprint
@@ -307,6 +309,40 @@ pub(super) fn build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifiedLayou
                 );
             }
         }
+    }
+
+    // In smart lockfile mode, show only the structured dependency delta summary
+    // and any file-level comments; press `vx` to reveal raw diff hunks.
+    if file.lock_file_summary.is_some() && !view.lockfile_raw_mode {
+        let maps = DiffCursorMaps {
+            comments: Arc::new(cursor_targets),
+            reactions: Arc::new(reaction_targets),
+            moved: Arc::new(moved_targets),
+            ..DiffCursorMaps::default()
+        };
+        let overview_markers = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(row_idx, row)| match row {
+                UnifiedRow::LockSummaryAdded(_) => {
+                    Some((row_idx, crate::ui::scrollbar::OverviewMark::Added))
+                }
+                UnifiedRow::LockSummaryRemoved(_) | UnifiedRow::LockSummaryUpdate(_) => {
+                    Some((row_idx, crate::ui::scrollbar::OverviewMark::Removed))
+                }
+                UnifiedRow::FileComment { .. } | UnifiedRow::FilePending { .. } => {
+                    Some((row_idx, crate::ui::scrollbar::OverviewMark::Comment))
+                }
+                _ => None,
+            })
+            .collect();
+        return CachedUnifiedLayout {
+            rows: Arc::new(rows),
+            maps,
+            hunk_review_hints: Arc::new(Vec::new()),
+            hunk_header_rows: Arc::new(Vec::new()),
+            overview_markers: Arc::new(overview_markers),
+        };
     }
 
     // Pre-compute indent-only fold info
@@ -899,6 +935,7 @@ pub(super) fn get_or_build_unified_layout(view: &UnifiedView<'_>) -> CachedUnifi
             diff_ignore_whitespace: view.diff_ignore_whitespace,
             truncated: file.truncated,
             lock_summary_lines: view.lock_summary_lines,
+            lockfile_raw_mode: view.lockfile_raw_mode,
             threads_len: view.threads_slice.len(),
             pending_len: view.pending_slice.len(),
             folds_fingerprint,
